@@ -128,6 +128,51 @@ pub fn write_shortcut(
     Ok(())
 }
 
+/// Writes a `.lnk` to a packaged application, `shell:AppsFolder\<AUMID>`.
+///
+/// Given that moniker as its target, the shell stores the application's item
+/// identifier instead of a path, which is the same link Windows makes when an
+/// app is dragged out of Start: it opens the app and wears its own icon.
+#[cfg(windows)]
+pub fn write_shell_shortcut(shortcut: &Path, moniker: &str, description: &str) -> Result<(), String> {
+    if !moniker.starts_with(r"shell:AppsFolder\") {
+        return Err(format!("Destino de aplicación empaquetada no válido: {moniker}"));
+    }
+    let quote = |value: &str| value.replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; \
+         $link = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); \
+         $link.TargetPath = '{}'; \
+         $link.Description = '{}'; \
+         $link.Save()",
+        quote(&shortcut.to_string_lossy()),
+        quote(moniker),
+        quote(description),
+    );
+    let output = crate::process::hidden_output(
+        "powershell.exe",
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script.as_str(),
+        ],
+    )
+    .map_err(|error| format!("Windows no pudo crear el acceso directo: {error}"))?;
+    if output.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows no pudo guardar {}: {}",
+            shortcut.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
 /// The body of [`publish`], with the Start Menu handed in so it can be exercised
 /// without writing into the one the user is looking at.
 #[cfg(windows)]
@@ -212,12 +257,6 @@ pub fn publish_if_missing(folder: &str, name: &str, target: &Path) {
     if shortcut_path(folder, name).is_some_and(|path| path.is_file()) {
         return;
     }
-    announce(publish(folder, name, target));
-}
-
-/// Publishes, replacing whatever was there. Used right after an installation,
-/// when the executable may well sit somewhere new.
-pub fn republish(folder: &str, name: &str, target: &Path) {
     announce(publish(folder, name, target));
 }
 

@@ -2665,7 +2665,7 @@ fn setup_target_dir(app: &Value) -> Option<&str> {
 ///
 /// They point at the staging folder, which is gone once the program moves to
 /// its real place: Tor Browser's own `Tor Browser.lnk` would be left broken.
-/// The store publishes its own with `start_menu_shortcut`/`desktop_shortcut`.
+/// The store publishes its own pointing at the final folder (`shortcuts`).
 fn discard_staged_shortcuts(stage_dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(stage_dir) else {
         return false;
@@ -4688,14 +4688,20 @@ pub fn resolve_launchable_path(
     }
 
     let resolved = if install_path.is_file() {
-        (!is_installer_artifact(install_path)
-            && install_path
-                .extension()
-                .and_then(|value| value.to_str())
-                .map(|value| value.eq_ignore_ascii_case("exe"))
-                .unwrap_or(false))
-        .then(|| prefer_x64_executable(install_path))
-        .flatten()
+        let named_by_catalog =
+            preferred_executable.is_some_and(|relative| is_named(install_path, relative));
+        if named_by_catalog && !is_installer_artifact(install_path) {
+            named_program(install_path)
+        } else {
+            (!is_installer_artifact(install_path)
+                && install_path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(|value| value.eq_ignore_ascii_case("exe"))
+                    .unwrap_or(false))
+            .then(|| prefer_x64_executable(install_path))
+            .flatten()
+        }
     } else {
         let preferred = preferred_executable
             .filter(|value| !value.trim().is_empty())
@@ -4739,27 +4745,48 @@ fn preferred_in_tree(install_path: &Path, relative: &str) -> Option<PathBuf> {
     let relative = relative.trim();
     let direct = install_path.join(relative);
     if direct.is_file() && !is_installer_artifact(&direct) {
-        if let Some(executable) = prefer_x64_executable(&direct) {
+        if let Some(executable) = named_program(&direct) {
             return Some(executable);
         }
-    }
-    let wanted = relative.rsplit(['/', '\\']).next()?.trim();
-    if wanted.is_empty() {
-        return None;
     }
     let mut candidates = Vec::new();
     collect_exes(install_path, &mut candidates);
     candidates.sort();
     candidates
         .into_iter()
-        .find(|candidate| {
-            candidate
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
-                && !is_installer_artifact(candidate)
-        })
-        .and_then(|found| prefer_x64_executable(&found))
+        .find(|candidate| is_named(candidate, relative) && !is_installer_artifact(candidate))
+        .and_then(|found| named_program(&found))
+}
+
+/// Whether `path` is the file `launch_executable` names: its last segment,
+/// regardless of case, where `*` and `?` stand for what a release changes.
+/// Snappy Driver Installer Origin ships `SDIO_x64_R891.exe`, and the number
+/// moves with every version.
+fn is_named(path: &Path, relative: &str) -> bool {
+    let Some(wanted) = relative
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .map(str::trim)
+        .filter(|wanted| !wanted.is_empty())
+    else {
+        return false;
+    };
+    let pattern = wildmatch::WildMatch::new(&wanted.to_ascii_lowercase());
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| pattern.matches(&name.to_ascii_lowercase()))
+}
+
+/// The very executable the catalog names, if it is a program this computer can
+/// run. Never traded for an x64 sibling as a registry hint is: Cheat Engine's
+/// `Cheat Engine.exe` is a 32-bit launcher that starts the build that suits the
+/// processor, and swapping it for `cheatengine-x86_64.exe` skipped that choice.
+fn named_program(path: &Path) -> Option<PathBuf> {
+    let metadata = executable_metadata(path);
+    (metadata.image != ExecutableImage::Foreign
+        && executable_architecture_score_with(path, metadata.architecture) >= -1_000)
+        .then(|| path.to_path_buf())
 }
 
 const MAX_EXECUTABLE_DEPTH: usize = 12;
@@ -4815,7 +4842,7 @@ fn entry_is_reparse_point(entry: &fs::DirEntry) -> bool {
     entry.file_type().map(|file_type| file_type.is_symlink()).unwrap_or(true)
 }
 
-fn expanded_launch_args(executable: &Path, arguments: &[String]) -> Vec<String> {
+pub(crate) fn expanded_launch_args(executable: &Path, arguments: &[String]) -> Vec<String> {
     let executable_dir = executable
         .parent()
         .map(|path| path.to_string_lossy().to_string())
@@ -6112,6 +6139,29 @@ mod tests {
     }
 
     #[test]
+    fn the_executable_the_catalog_names_is_not_traded_for_its_x64_sibling() {
+        // Cheat Engine's shape: the registry and the catalog both name the
+        // 32-bit launcher, which starts the build that suits the processor.
+        let test_dir = std::env::temp_dir().join(format!(
+            "winslimcenter-named-launcher-test-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&test_dir).unwrap();
+        let launcher = test_dir.join("Cheat Engine.exe");
+        let x64 = test_dir.join("cheatengine-x86_64.exe");
+        write_program(&launcher, 0x014c);
+        write_program(&x64, 0x8664);
+
+        let named = Some("Cheat Engine.exe");
+        assert_eq!(resolve_launchable_path(&launcher, named), Some(launcher.clone()));
+        assert_eq!(resolve_launchable_path(&test_dir, named), Some(launcher.clone()));
+        // Without the catalog saying so, a registry hint still prefers x64.
+        assert_eq!(resolve_launchable_path(&launcher, None), Some(x64));
+
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
     fn a_resource_fork_never_passes_for_the_program_beside_it() {
         // Amazon Games installs `._Amazon Games.exe` — the AppleDouble its
         // vendor's macOS packaging left behind — a folder away from its real
@@ -6289,6 +6339,69 @@ mod tests {
                 started.elapsed().as_millis(),
                 sliced.len(),
                 serde_json::to_value(&single).unwrap() == serde_json::to_value(&sliced).unwrap()
+            );
+        }
+    }
+
+    /// Sonda de solo lectura: lo que abriría "Abrir" para cada ficha del
+    /// catálogo instalada en este equipo, con la detección completa del arranque.
+    /// `scratch/test_rust.ps1 sonda_rutas_de_apertura --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sonda_rutas_de_apertura() {
+        let (system, start_apps, winget) = std::thread::scope(|scope| {
+            let system = scope.spawn(crate::detect::scan_installed_programs);
+            let start = scope.spawn(crate::detect::scan_start_apps);
+            let winget = scope.spawn(crate::detect::scan_winget_packages);
+            (system.join().unwrap(), start.join().unwrap(), winget.join().unwrap())
+        });
+        let catalog = crate::store::load_catalog(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("apps.json"));
+        // Lo que resolvió la tienda instalada no es lo que resolvería este código.
+        launch_cache().lock().clear();
+        let statuses = crate::detect::build_statuses(
+            &catalog,
+            &crate::store::load_installed(),
+            &system,
+            &start_apps,
+            &winget,
+        );
+        for entry in &catalog {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("?");
+            let Some(status) = statuses.get(id).filter(|status| status.installed) else {
+                continue;
+            };
+            println!(
+                "{id}\t{}\t{}\t{}",
+                status.origin,
+                if status.can_launch { "abre" } else { "NO-ABRE" },
+                status.install_path
+            );
+        }
+    }
+
+    /// Sonda de solo lectura: el ejecutable que la tienda elegiría dentro de
+    /// carpetas ya descomprimidas, sin instalar nada. Lee de la variable
+    /// `WINSLIM_SONDA_CARPETAS` un archivo con líneas `id<TAB>carpeta`.
+    /// `scratch/test_rust.ps1 sonda_ejecutable_de_carpeta --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sonda_ejecutable_de_carpeta() {
+        let list = std::env::var("WINSLIM_SONDA_CARPETAS").expect("WINSLIM_SONDA_CARPETAS");
+        let catalog = crate::store::load_catalog(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("apps.json"));
+        for line in fs::read_to_string(list).unwrap().lines() {
+            let Some((id, folder)) = line.split_once('\t') else {
+                continue;
+            };
+            let preferred = catalog
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(|entry| entry.get("launch_executable"))
+                .and_then(Value::as_str);
+            let chosen = resolve_launchable_path(Path::new(folder.trim()), preferred);
+            println!(
+                "{id}\t{}\t{}",
+                preferred.unwrap_or("-"),
+                chosen.map(|path| path.display().to_string()).unwrap_or_else(|| "NINGUNO".into())
             );
         }
     }

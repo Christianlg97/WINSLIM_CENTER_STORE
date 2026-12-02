@@ -624,6 +624,56 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_x86_build_never_beats_the_unmarked_64_bit_one() {
+        let asset = |name: &str| GhAsset {
+            name: name.into(),
+            browser_download_url: format!("https://example.com/{name}"),
+        };
+        // GitHub's order, with the 32-bit build last: a tie used to pick it.
+        let assets = vec![
+            asset("rufus-4.16.exe"),
+            asset("rufus-4.16_arm64.exe"),
+            asset("rufus-4.16_x86.exe"),
+        ];
+        assert_eq!(
+            select_github_asset_url(&assets, Some("rufus-*.exe")),
+            Some("https://example.com/rufus-4.16.exe".into())
+        );
+        assert_eq!(asset_architecture_score("FS-UAE_3.2.35_Windows_x86-64.exe"), 300);
+        assert_eq!(asset_architecture_score("audacity-win-4.0.2-x86_64.msi"), 300);
+    }
+
+    #[test]
+    fn a_release_with_nothing_for_windows_offers_no_asset() {
+        let asset = |name: &str| GhAsset {
+            name: name.into(),
+            browser_download_url: format!("https://example.com/{name}"),
+        };
+        // Nim's newest nightly before its Windows build is uploaded: returning
+        // nothing is what sends the lookup on to the previous releases.
+        let nightly = || {
+            vec![
+                asset("nim-2.4.3-linux_x64.tar.xz"),
+                asset("nim-2.4.3-macosx_x64.tar.xz"),
+                asset("nim-2.4.3.tar.xz"),
+            ]
+        };
+        assert_eq!(select_github_asset_url(&nightly(), Some("*windows_x64.zip")), None);
+        let mut complete = nightly();
+        complete.push(asset("nim-2.4.3-windows_x64.zip"));
+        assert_eq!(
+            select_github_asset_url(&complete, Some("*windows_x64.zip")),
+            Some("https://example.com/nim-2.4.3-windows_x64.zip".into())
+        );
+        // Without a pattern, a zip for another system is not a Windows build.
+        let mixed = vec![asset("app-macos-x64.zip"), asset("app-win64.zip")];
+        assert_eq!(
+            select_github_asset_url(&mixed, None),
+            Some("https://example.com/app-win64.zip".into())
+        );
+    }
+
+    #[test]
     fn the_last_linked_github_release_is_the_download_source() {
         let notes = concat!(
             "Code: https://github.com/gz83/thorium/tree/M156-LTS\n",
@@ -783,6 +833,38 @@ mod tests {
             linked_github_release(&html.replace(['"', '<', '>'], " ")),
             Some(("gz83/thorium".into(), "M156.0.8078.28".into()))
         );
+    }
+
+    /// Sonda de red, solo lectura: cada `download_page` del catálogo leída con
+    /// el mismo cliente que usa la tienda. Las webs tras Cloudflare responden
+    /// según la huella TLS de quien pregunta, así que ni un navegador ni otro
+    /// cliente sirven para saber si la tienda llega al enlace.
+    /// `scratch/test_rust.ps1 sonda_paginas_de_descarga --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sonda_paginas_de_descarga() {
+        let catalog = crate::store::load_catalog(
+            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("apps.json"),
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut failures = Vec::new();
+        for entry in &catalog {
+            let id = entry.get("id").and_then(serde_json::Value::as_str).unwrap_or("?");
+            let (Some(page), Some(pattern)) = (
+                entry.get("download_page").and_then(serde_json::Value::as_str),
+                entry.get("download_link_pattern").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            match runtime.block_on(link_on_page(page, pattern)) {
+                Ok(link) => println!("  [{id}] {link}"),
+                Err(error) => {
+                    println!("  [{id}] FALLO: {error}");
+                    failures.push(id.to_string());
+                }
+            }
+        }
+        assert!(failures.is_empty(), "páginas sin enlace: {failures:?}");
     }
 }
 
@@ -1427,15 +1509,37 @@ fn is_direct_setup_asset(name: &str) -> bool {
         || lower.ends_with(".msi")
         || lower.ends_with(".msix")
         || lower.ends_with(".msixbundle");
-    (is_exec_like || has_installer_hint) && !lower.contains("source") && !lower.contains("archive")
+    // The hint alone used to be enough, and `x64` is in every 64-bit build of
+    // every system: with Nim's newest nightly carrying no Windows files yet, a
+    // `nim-2.4.3-macosx_x64.tar.xz` was taken for the setup instead of looking
+    // at the releases before it.
+    let windows_package = is_exec_like || has_archive_extension(&lower);
+    windows_package
+        && (is_exec_like || has_installer_hint)
+        && !lower.contains("source")
+        && !lower.contains("archive")
+        && !names_another_system(&lower)
 }
 
 fn is_archive_asset(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    (lower.ends_with(".zip") || lower.ends_with(".7z") || lower.ends_with(".rar"))
+    has_archive_extension(&lower)
         && !lower.contains("source")
         && !lower.contains("archive")
         && !lower.contains("repo")
+        && !names_another_system(&lower)
+}
+
+fn has_archive_extension(lower: &str) -> bool {
+    lower.ends_with(".zip") || lower.ends_with(".7z") || lower.ends_with(".rar")
+}
+
+/// A build for macOS or Linux, which a zip can be as well. Only the automatic
+/// choice asks: an `asset_pattern` already says which file is wanted.
+fn names_another_system(lower: &str) -> bool {
+    ["linux", "macos", "darwin", "osx"]
+        .iter()
+        .any(|system| lower.contains(system))
 }
 
 fn asset_architecture_score(name: &str) -> i32 {
@@ -1453,7 +1557,10 @@ fn asset_architecture_score(name: &str) -> i32 {
     {
         -1_000
     } else if [
-        "win32", "x32", "i386", "ia32", "32-bit", "32bit", "_32", "-32",
+        // A bare `x86` is 32-bit: `x86_64` and `x86-64` already returned above.
+        // Rufus publishes `rufus-4.16.exe` beside `rufus-4.16_x86.exe`; both
+        // scored zero and the tie went to whichever GitHub listed last.
+        "win32", "x32", "x86", "i386", "ia32", "32-bit", "32bit", "_32", "-32",
     ]
     .iter()
     .any(|marker| lower.contains(marker))

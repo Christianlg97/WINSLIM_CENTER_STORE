@@ -313,6 +313,20 @@ fn is_launchable_executable(path: &std::path::Path) -> bool {
     .any(|blocked| name.contains(blocked))
 }
 
+/// A program that installs or removes something rather than being it. Narrower
+/// than [`is_launchable_executable`]: a Start Menu entry may well open the app
+/// through its `Update.exe`, as Squirrel's do.
+fn is_setup_program(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ["setup", "installer", "unins"]
+        .iter()
+        .any(|marker| name.contains(marker))
+}
+
 /// Every place the registry hints the application might be, best first.
 ///
 /// All of them are worth trying, not just the first that exists. EA App points
@@ -360,6 +374,13 @@ fn system_launch_candidates(app: &SystemApp) -> Vec<PathBuf> {
     }
 
     candidates.dedup();
+    // A folder every program shares names none of them. NVIDIA App uninstalls
+    // through `C:\Windows\SysWOW64\RunDll32.EXE`, so the folder of its
+    // uninstaller was SysWOW64 and "Abrir" ran whatever scored best in there:
+    // MS-DOS `edit.exe`. The roots of Program Files or the profile are no
+    // better, only slower to walk. Nothing under Windows is a catalog program
+    // either: an MSI's DisplayIcon there is the icon it cached in `Installer`.
+    candidates.retain(|candidate| !crate::installer::is_protected_installation_root(candidate));
     candidates
 }
 
@@ -844,18 +865,19 @@ fn is_launchable(entry: &Value) -> bool {
         .unwrap_or(true)
 }
 
-/// Where a component of another application really is, if it is there.
+/// The first of the entry's `known_launch_paths` that is on the disk.
 ///
-/// A suite installs several programs and the catalog names each one's path, so
-/// this is a plain look at the disk rather than a search: Word is Word because
-/// `WINWORD.EXE` is where Office puts it.
-pub fn component_executable(entry: &Value) -> Option<PathBuf> {
+/// A plain look rather than a search: Word is Word because `WINWORD.EXE` is
+/// where Office puts it. `%VAR%` placeholders are expanded, which per-user
+/// installs need (`%LOCALAPPDATA%\Programs\VSCodium\VSCodium.exe`); read as a
+/// literal path they never existed and the catalog's answer went unused.
+pub fn known_launch_path(entry: &Value) -> Option<PathBuf> {
     entry
         .get("known_launch_paths")?
         .as_array()?
         .iter()
         .filter_map(|item| item.as_str())
-        .map(PathBuf::from)
+        .map(|path| PathBuf::from(crate::residue::expand_environment(path)))
         .find(|path| path.is_file())
 }
 
@@ -1077,7 +1099,7 @@ fn statuses_for(
         // otra aplicación — Word con Microsoft 365 — y lo único que se puede
         // hacer con él es abrirlo, cuando su ejecutable está donde debe.
         if entry.get("source_type").and_then(Value::as_str) == Some("component") {
-            let executable = component_executable(entry);
+            let executable = known_launch_path(entry);
             let installed = executable.is_some();
             map.insert(
                 id.to_string(),
@@ -1189,16 +1211,8 @@ fn statuses_for(
                 let preferred_executable = entry
                     .get("launch_executable")
                     .and_then(|value| value.as_str());
-                let known_path = entry
-                    .get("known_launch_paths")
-                    .and_then(|v| v.as_array())
-                    .and_then(|arr| {
-                        arr.iter()
-                            .filter_map(|item| item.as_str())
-                            .map(PathBuf::from)
-                            .find(|p| p.is_file())
-                    })
-                    .map(|p| p.to_string_lossy().to_string());
+                let known_path =
+                    known_launch_path(entry).map(|path| path.to_string_lossy().to_string());
                 let resolved = known_path.unwrap_or_else(|| {
                     system_launch_candidates(&sys)
                         .into_iter()
@@ -1548,6 +1562,10 @@ impl<'a> StartAppIndex<'a> {
             return None;
         }
         match start_app_path(trimmed) {
+            // A shortcut to a setup proves only that the setup is on the disk.
+            // One the user made to `NVCleanstall_NVIDIA_…_Setup.exe`, the driver
+            // package NVCleanstall builds, passed for NVCleanstall itself.
+            Some(path) if is_setup_program(&path) => None,
             Some(path) if path.is_file() => Some(path.to_string_lossy().to_string()),
             Some(_) => None,
             // A packaged identifier has no filesystem representation; Windows
@@ -2137,9 +2155,15 @@ mod tests {
         // EA App's shape: DisplayIcon points at the installer WiX cached, which
         // is a real folder with nothing openable in it, and the only mention of
         // the folder holding the program is inside the uninstall command.
-        let system_root = std::env::var("SystemRoot").unwrap();
-        let cache = PathBuf::from(&system_root).join("System32");
-        let program = PathBuf::from(&system_root).join("System32\\WindowsPowerShell\\v1.0");
+        let root = std::env::temp_dir().join(format!(
+            "winslimcenter-dead-end-{}",
+            std::process::id()
+        ));
+        let cache = root.join("Package Cache");
+        let program = root.join("Ejemplo");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&program).unwrap();
+        std::fs::write(cache.join("EjemploInstaller.exe"), b"MZ").unwrap();
         let app = SystemApp {
             display_name: "Ejemplo".into(),
             version: "1.0".into(),
@@ -2160,6 +2184,68 @@ mod tests {
             .iter()
             .any(|path| path.ends_with("EjemploInstaller.exe")));
         assert!(candidates.contains(&program));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shared_system_folder_is_never_where_an_application_opens() {
+        // NVIDIA App's shape: an icon that is a DLL, a location holding only the
+        // installer's cache, and an uninstall command run by Windows' own
+        // RunDll32. Its folder used to be a candidate and "Abrir" ran edit.exe.
+        let system_root = std::env::var("SystemRoot").unwrap();
+        let app = SystemApp {
+            display_name: "NVIDIA App 11.0.9.585".into(),
+            version: "11.0.9.585".into(),
+            install_location: system_root.clone(),
+            publisher: "NVIDIA Corporation".into(),
+            display_icon: format!(r"{system_root}\System32\notepad.exe,0"),
+            uninstall_string: Some(format!(
+                r#""{system_root}\SysWOW64\RunDll32.EXE" "C:\NVIDIA\NVI2.DLL",UninstallPackage Display.NvApp"#
+            )),
+            full_uninstall_string: None,
+        };
+        assert_eq!(system_launch_candidates(&app), Vec::<PathBuf>::new());
+
+        let program_files = std::env::var("ProgramFiles").unwrap();
+        let shared = SystemApp {
+            install_location: program_files,
+            display_icon: String::new(),
+            uninstall_string: None,
+            ..app
+        };
+        assert_eq!(system_launch_candidates(&shared), Vec::<PathBuf>::new());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn known_launch_paths_expand_the_variables_of_a_per_user_install() {
+        let entry = serde_json::json!({
+            "known_launch_paths": [r"C:\no\existe\jamas.exe", r"%SystemRoot%\System32\cmd.exe"]
+        });
+        let system_root = std::env::var("SystemRoot").unwrap();
+        assert_eq!(
+            known_launch_path(&entry),
+            Some(PathBuf::from(format!(r"{system_root}\System32\cmd.exe")))
+        );
+    }
+
+    #[test]
+    fn a_start_menu_shortcut_to_a_setup_is_not_the_application() {
+        let root = std::env::temp_dir().join(format!(
+            "winslimcenter-start-setup-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let package = root.join("NVCleanstall_NVIDIA_621.24_x64_dch_Desktop_Setup.exe");
+        std::fs::write(&package, b"MZ").unwrap();
+        let apps = vec![StartApp {
+            name: "NVCleanstall_NVIDIA_621.24_x64_dch_Desktop_Setup".into(),
+            app_id: package.to_string_lossy().to_string(),
+        }];
+        let entry = serde_json::json!({ "detect_names": ["NVCleanstall"] });
+        assert!(match_start_app(&entry, "NVCleanstall", &apps).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(windows)]

@@ -13,6 +13,7 @@ mod paths;
 mod portable;
 mod process;
 mod residue;
+mod shortcuts;
 mod start_menu;
 mod store;
 mod techpowerup;
@@ -1792,53 +1793,6 @@ async fn run_uninstall_cleanup(entry: Value, target: PathBuf) -> Result<Vec<Stri
         .collect())
 }
 
-/// El nombre con el que la tienda publica una ficha en el menú Inicio, cuando la
-/// ficha lo pide con `start_menu_shortcut`.
-///
-/// Un programa portable no trae instalador, y por tanto no deja acceso directo
-/// en ninguna parte: su ejecutable se queda suelto en la carpeta que administra
-/// la tienda, donde no lo encuentra ni el menú Inicio ni quien lo busque por su
-/// nombre. Las fichas que lo declaran piden el acceso que su descarga no trae; el
-/// resto no se toca, porque su propio instalador ya decidió qué publicar.
-fn published_shortcut_name(entry: &Value) -> Option<String> {
-    if !entry
-        .get("start_menu_shortcut")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    entry
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-}
-
-/// El nombre del acceso directo que la tienda deja en el escritorio, cuando la
-/// ficha lo pide con `desktop_shortcut`.
-///
-/// Es el mismo caso que [`published_shortcut_name`]: un portable no trae quien
-/// le ponga un icono en el escritorio, así que lo pone la tienda al instalarlo y
-/// lo quita ella misma al desinstalarlo. Al actualizar solo lo reescribe si
-/// sigue ahí: el que el usuario quitó no vuelve.
-fn desktop_shortcut_name(entry: &Value) -> Option<String> {
-    if !entry
-        .get("desktop_shortcut")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    entry
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-}
-
 /// Clears what the application left behind, confirms with Windows that it is
 /// really gone and drops its downloaded package.
 ///
@@ -1863,35 +1817,23 @@ async fn finish_uninstall(
     attempted: Vec<String>,
 ) -> Result<String, String> {
     let files_removed = !target.exists();
-    let desktop_shortcut = desktop_shortcut_name(&entry).and_then(|name| component_desktop_shortcut(&name));
+    let packaged = target.to_string_lossy().starts_with("shell:");
     let mut warnings = Vec::new();
     if files_removed {
-        // El acceso directo que la tienda escribió por una ficha portable se va
-        // con el ejecutable al que apuntaba, y antes de preguntar por él: el
+        // Los accesos que la tienda escribió con el nombre de la ficha se van
+        // con el ejecutable al que apuntaban, y antes de preguntar por él: el
         // menú Inicio es una de las fuentes de las que Windows contesta
         // «instalada», así que uno que sobreviva desmentiría la desinstalación
         // que acaba de ocurrir.
-        if let Some(name) = published_shortcut_name(&entry) {
-            start_menu::withdraw(&name, &name);
-        }
+        let name = app_name.to_string();
+        let _ = async_runtime::spawn_blocking(move || shortcuts::withdraw_dead(&name, false)).await;
         warnings = run_uninstall_cleanup(entry.clone(), target.clone()).await?;
     }
     confirm_uninstalled(app, state, app_id, app_name, &attempted).await?;
-    // El acceso del escritorio que la tienda creó para una ficha portable se va
-    // con ella, apunte o no todavía a algo.
-    if let Some(shortcut) = desktop_shortcut {
-        match std::fs::remove_file(&shortcut) {
-            Ok(()) => logger::info(
-                "desktop-shortcut",
-                format!("Acceso directo retirado: {}", shortcut.display()),
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => logger::warn(
-                "desktop-shortcut",
-                format!("No se pudo retirar {}: {error}", shortcut.display()),
-            ),
-        }
-    }
+    // Ya confirmada: también el de una aplicación empaquetada, que no tiene ruta
+    // de destino con la que demostrar que ya no lleva a ninguna parte.
+    let name = app_name.to_string();
+    let _ = async_runtime::spawn_blocking(move || shortcuts::withdraw_dead(&name, packaged)).await;
     // Los accesos directos que la tienda puso por la suite se van con ella: sus
     // programas ya no están detrás.
     let shortcut_handle = app.clone();
@@ -2322,7 +2264,25 @@ async fn uninstall_app(
 
 /// The desktop shortcut a component of `suite_id` gets, by name.
 fn component_desktop_shortcut(name: &str) -> Option<PathBuf> {
-    dirs::desktop_dir().map(|desktop| desktop.join(format!("{name}.lnk")))
+    shortcuts::desktop_link(name)
+}
+
+/// Los accesos que necesita la ficha recién instalada, o nada si no es del
+/// catálogo: lo que llega de una búsqueda en WinGet o Chocolatey suele ser una
+/// herramienta de consola que nadie ha pedido ver en el escritorio.
+fn shortcut_plan(state: &AppState, entry: &Value) -> Option<shortcuts::Plan> {
+    let id = entry.get("id").and_then(Value::as_str)?;
+    if !state
+        .catalog
+        .lock()
+        .iter()
+        .any(|known| known.get("id").and_then(Value::as_str) == Some(id))
+    {
+        return None;
+    }
+    let installed = state.installed.lock().get(id).cloned();
+    let status = state.statuses.lock().get(id).cloned();
+    shortcuts::plan_for(entry, installed.as_ref(), status.as_ref())
 }
 
 fn refresh_component_statuses(state: &AppState, suite_id: &str) {
@@ -2367,7 +2327,7 @@ fn publish_component_shortcuts(
         let Some(name) = component.get("name").and_then(Value::as_str) else {
             continue;
         };
-        let Some(executable) = detect::component_executable(component) else {
+        let Some(executable) = detect::known_launch_path(component) else {
             continue;
         };
         let Some(shortcut) = component_desktop_shortcut(name) else {
@@ -2534,30 +2494,12 @@ fn launch_app_internal(state: &AppState, app_id: &str) -> Result<String, String>
         .map(str::to_string)
         .collect::<Vec<_>>();
 
-    if let Some(known_paths) = catalog_entry
-        .as_ref()
-        .and_then(|entry| entry.get("known_launch_paths"))
-        .and_then(|value| value.as_array())
-    {
-        for item in known_paths {
-            if let Some(path_str) = item.as_str() {
-                let path = PathBuf::from(path_str);
-                if path.is_file() {
-                    logger::info(
-                        "launch",
-                        format!(
-                            "Usando ruta directa conocida del catálogo: {}",
-                            path.display()
-                        ),
-                    );
-                    return installer::launch_path_with_preferred_and_args(
-                        &path,
-                        None,
-                        &launch_args,
-                    );
-                }
-            }
-        }
+    if let Some(path) = catalog_entry.as_ref().and_then(detect::known_launch_path) {
+        logger::info(
+            "launch",
+            format!("Usando ruta directa conocida del catálogo: {}", path.display()),
+        );
+        return installer::launch_path_with_preferred_and_args(&path, None, &launch_args);
     }
 
     let cached_launch_path = state
@@ -4468,92 +4410,26 @@ async fn install_app(
                     start_menu::withdraw(LEGACY_TERMINAL_SHORTCUT, LEGACY_TERMINAL_SHORTCUT);
                 }
 
-                // The catalog entries that ask for it with `start_menu_shortcut`
-                // get a Start Menu entry, so Open-Shell indexes them and finds
-                // them by name. Republished on every install because an update
-                // can leave the executable somewhere new. A portable program
-                // brings no installer to publish one, and without this it sits
-                // on the disk with no way to open it other than the store
-                // itself. Nothing else is advertised this way: their own
-                // installers own that decision.
-                if let Some(name) = published_shortcut_name(&app_entry_for_task) {
-                    let published = app_state
-                        .installed
-                        .lock()
-                        .get(&app_id_for_task)
-                        .and_then(|info| info.launch_path.clone())
-                        .map(PathBuf::from);
-                    match published {
-                        Some(executable) => {
-                            std::thread::spawn(move || {
-                                start_menu::republish(&name, &name, &executable);
-                            });
-                        }
-                        None => logger::warn(
-                            "start-menu",
-                            format!(
-                                "{app_id_for_task} quedó instalada sin ejecutable resuelto; no se publica en el menú Inicio"
-                            ),
-                        ),
+                // Lo instalado tiene que poder abrirse sin la tienda: tras una
+                // instalación nueva se crean el acceso del escritorio y el del
+                // menú Inicio que falten, apuntando a lo mismo que abre "Abrir".
+                // Una actualización solo repara los accesos con el nombre de la
+                // ficha cuyo ejecutable cambió de sitio (`shortcuts`).
+                match shortcut_plan(&app_state, &app_entry_for_task) {
+                    Some(plan) => {
+                        let fresh = !was_installed;
+                        std::thread::spawn(move || {
+                            if fresh {
+                                shortcuts::ensure(&plan);
+                            } else {
+                                shortcuts::repair(&plan);
+                            }
+                        });
                     }
-                }
-
-                // Lo mismo en el escritorio para las fichas que lo piden con
-                // `desktop_shortcut`: el portable se queda en la carpeta que
-                // administra la tienda y el acceso apunta allí. Se crea al
-                // instalar; al actualizar solo se reescribe si sigue ahí, por si
-                // el ejecutable cambió de sitio.
-                if let Some(name) = desktop_shortcut_name(&app_entry_for_task) {
-                    let published = app_state
-                        .installed
-                        .lock()
-                        .get(&app_id_for_task)
-                        .and_then(|info| info.launch_path.clone())
-                        .map(PathBuf::from);
-                    match (published, component_desktop_shortcut(&name)) {
-                        (Some(_), Some(shortcut))
-                            if desktop_before
-                                .as_ref()
-                                .is_some_and(|before| !before.had(&shortcut)) =>
-                        {
-                            logger::info(
-                                "desktop-shortcut",
-                                format!(
-                                    "{name} no tenía acceso en el escritorio antes de actualizar; no se vuelve a crear"
-                                ),
-                            );
-                        }
-                        (Some(executable), Some(shortcut)) => {
-                            std::thread::spawn(move || {
-                                match start_menu::write_shortcut(
-                                    &shortcut,
-                                    &executable,
-                                    &name,
-                                    &start_menu::Extras::default(),
-                                ) {
-                                    Ok(()) => logger::info(
-                                        "desktop-shortcut",
-                                        format!(
-                                            "Acceso directo en el escritorio: {name} -> {}",
-                                            executable.display()
-                                        ),
-                                    ),
-                                    Err(error) => logger::warn(
-                                        "desktop-shortcut",
-                                        format!(
-                                            "No se pudo crear el acceso directo de {name}: {error}"
-                                        ),
-                                    ),
-                                }
-                            });
-                        }
-                        _ => logger::warn(
-                            "desktop-shortcut",
-                            format!(
-                                "{app_id_for_task} quedó instalada sin ejecutable resuelto; no se crea acceso en el escritorio"
-                            ),
-                        ),
-                    }
+                    None => logger::debug(
+                        "shortcuts",
+                        format!("{app_id_for_task}: sin ejecutable que publicar en el escritorio ni en Inicio"),
+                    ),
                 }
 
                 // Only a fresh install opens the app. Doing it after an update
@@ -5032,48 +4908,6 @@ mod tests {
             pending,
             HashSet::from(["gone".to_string(), "new".to_string()])
         );
-    }
-
-    #[test]
-    fn only_the_cards_that_ask_for_it_are_advertised_in_the_start_menu() {
-        let portable = serde_json::json!({
-            "id": "dlss5_swapper",
-            "name": "DLSS 5 Swapper",
-            "portable": true,
-            "start_menu_shortcut": true,
-        });
-        assert_eq!(
-            published_shortcut_name(&portable).as_deref(),
-            Some("DLSS 5 Swapper")
-        );
-
-        // Being portable is not the request: what publishes an entry is the
-        // card asking for one, so an ordinary installer keeps deciding for
-        // itself what ends up in the Start Menu.
-        let silent = serde_json::json!({ "id": "ghelper", "name": "GHelper", "portable": true });
-        assert_eq!(published_shortcut_name(&silent), None);
-
-        // Asking with nothing to call it leaves nothing to publish.
-        let nameless = serde_json::json!({ "id": "x", "name": "   ", "start_menu_shortcut": true });
-        assert_eq!(published_shortcut_name(&nameless), None);
-    }
-
-    #[test]
-    fn only_the_cards_that_ask_for_it_get_a_desktop_shortcut() {
-        let portable = serde_json::json!({
-            "id": "winslim_usb_creator",
-            "name": "WinSlim USB Creator",
-            "portable": true,
-            "desktop_shortcut": true,
-        });
-        assert_eq!(
-            desktop_shortcut_name(&portable).as_deref(),
-            Some("WinSlim USB Creator")
-        );
-        let silent = serde_json::json!({ "id": "ghelper", "name": "GHelper", "portable": true });
-        assert_eq!(desktop_shortcut_name(&silent), None);
-        let nameless = serde_json::json!({ "id": "x", "name": " ", "desktop_shortcut": true });
-        assert_eq!(desktop_shortcut_name(&nameless), None);
     }
 
     #[test]

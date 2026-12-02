@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// Los escritorios en los que un instalador deja accesos directos: el del
 /// usuario —allí donde Windows lo tenga, también redirigido a OneDrive— y el
 /// público, que es el que usan los instaladores para todos los usuarios.
-fn roots() -> Vec<PathBuf> {
+pub(crate) fn roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let candidates = [
         dirs::desktop_dir(),
@@ -128,7 +128,7 @@ impl Snapshot {
 /// muchos programas —`Program Files`, `%LOCALAPPDATA%`, el perfil— y el propio
 /// escritorio no identifican a ninguno: con ellas, cualquier acceso nuevo
 /// parecería de esta aplicación.
-fn owned_folders(folders: &[PathBuf], desktops: &[PathBuf]) -> Vec<String> {
+pub(crate) fn owned_folders(folders: &[PathBuf], desktops: &[PathBuf]) -> Vec<String> {
     let mut owned: Vec<String> = Vec::new();
     for path in folders {
         if !crate::installer::is_filesystem_target(path) {
@@ -160,7 +160,7 @@ fn owned_folders(folders: &[PathBuf], desktops: &[PathBuf]) -> Vec<String> {
     owned
 }
 
-fn inside_any(target: &Path, folders: &[String]) -> bool {
+pub(crate) fn inside_any(target: &Path, folders: &[String]) -> bool {
     let target = key(target);
     folders
         .iter()
@@ -169,7 +169,7 @@ fn inside_any(target: &Path, folders: &[String]) -> bool {
 
 /// El destino de cada acceso, resuelto como lo resuelve el propio Windows.
 #[cfg(windows)]
-fn resolve_targets(links: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_targets(links: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
     let quote = |value: &str| value.replace('\'', "''");
     let literal = links
         .iter()
@@ -217,7 +217,7 @@ for($i=0; $i -lt $links.Count; $i++){{
 }
 
 #[cfg(not(windows))]
-fn resolve_targets(_links: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_targets(_links: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
     Vec::new()
 }
 

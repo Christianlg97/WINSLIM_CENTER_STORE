@@ -41,7 +41,6 @@
     "download_filename": "WinSlim-USB-Creator.zip",
     "portable": true,
     "launch_executable": "WinSlim-USB-Creator.exe",
-    "desktop_shortcut": true,
     "icon_url": "assets/catalog/winslim_usb_creator.png",
     "accent_color": "#1f1f1f",
     "detect_names": [
@@ -328,6 +327,7 @@
     "detect_names": [
       "Git"
     ],
+    "launch_executable": "git-bash.exe",
     "accent_color": "#f05032",
     "icon_url": "assets/catalog/git_for_windows.svg",
     "featured": false
@@ -962,7 +962,8 @@
     "section": "Utilidades",
     "source_type": "github_release",
     "github_repo": "pbatard/rufus",
-    "asset_pattern": "rufus-*.exe",
+    "asset_pattern": "rufus-*p.exe",
+    "portable": true,
     "winget_id": "Rufus.Rufus",
     "accent_color": "#e52320",
     "icon_url": "assets/catalog/rufus.png",
@@ -1649,11 +1650,15 @@
     "author": "Angus Johnson",
     "category": "Herramientas de línea de comandos",
     "section": "Desarrollo",
-    "source_type": "winget",
+    "source_type": "wget",
+    "download_url": "https://www.angusj.com/resourcehacker/resource_hacker.zip",
+    "download_filename": "resource_hacker.zip",
+    "launch_executable": "ResourceHacker.exe",
+    "detect_names": [
+      "Resource Hacker"
+    ],
     "icon_url": "assets/catalog/resource_hacker.svg",
     "accent_color": "#0284c7",
-    "winget_id": "AngusJohnson.ResourceHacker",
-    "winget_source": "winget",
     "featured": false
   },
   {
@@ -1860,8 +1865,6 @@
     ],
     "version_file": "Browser\\tbb_version.json",
     "launch_executable": "firefox.exe",
-    "start_menu_shortcut": true,
-    "desktop_shortcut": true,
     "icon_url": "assets/catalog/tor_browser.svg",
     "accent_color": "#7d4698",
     "web_url": "https://www.torproject.org/"
@@ -2213,6 +2216,10 @@
     "source_type": "winget",
     "winget_id": "PHP.PHP.8.4",
     "winget_source": "winget",
+    "launch_executable": "php.exe",
+    "launch_args": [
+      "-a"
+    ],
     "icon_url": "assets/catalog/php.svg",
     "detect_names": [
       "PHP 8.4",
@@ -2477,7 +2484,7 @@
     "featured": false,
     "source_type": "github_release",
     "github_repo": "nim-lang/nightlies",
-    "asset_pattern": "windows_x64.zip",
+    "asset_pattern": "*windows_x64.zip",
     "winget_id": "nim.nim",
     "icon_url": "assets/catalog/nim.svg",
     "detect_names": [
@@ -2637,6 +2644,7 @@
     "source_type": "winget",
     "winget_id": "SQLite.SQLite",
     "winget_source": "winget",
+    "launch_executable": "sqlite3.exe",
     "icon_url": "assets/catalog/sqlite.svg",
     "detect_names": [
       "SQLite"
@@ -3220,6 +3228,7 @@
     "source_type": "winget",
     "winget_id": "Vita3K.Vita3K",
     "winget_source": "winget",
+    "launch_executable": "Vita3K.exe",
     "icon_url": "assets/catalog/vita3k.png",
     "detect_names": [
       "Vita3K"
@@ -3684,6 +3693,9 @@
     "start_app_names": [
       "NVIDIA App"
     ],
+    "known_launch_paths": [
+      "C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA App.exe"
+    ],
     "featured": false
   },
   {
@@ -3839,6 +3851,7 @@
     "source_type": "winget",
     "winget_id": "GlennDelahoy.SnappyDriverInstallerOrigin",
     "winget_source": "winget",
+    "launch_executable": "SDIO_x64_R*.exe",
     "icon_url": "assets/catalog/snappy_driver_installer_origin.png",
     "accent_color": "#2563eb",
     "detect_names": [
@@ -4402,7 +4415,6 @@
     "download_url": "https://github.com/ds4windowsapp/DS4Windows/releases/download/Official/DS4Windows.3.5.x64.DS4-Windows.com.zip",
     "portable": true,
     "launch_executable": "DS4Windows.exe",
-    "start_menu_shortcut": true,
     "icon_url": "assets/catalog/ds4windows.png",
     "icon_background": "#ffffff",
     "icon_padding": 6,
@@ -4588,6 +4600,7 @@
     ],
     "launch_executable": "Cheat Engine.exe",
     "known_launch_paths": [
+      "C:\\Program Files\\Cheat Engine\\Cheat Engine.exe",
       "C:\\Program Files\\Cheat Engine 7.7\\Cheat Engine.exe",
       "C:\\Program Files (x86)\\Cheat Engine 7.7\\Cheat Engine.exe"
     ]
@@ -5490,6 +5503,7 @@
     "source_type": "winget",
     "winget_id": "SublimeHQ.SublimeText.4",
     "winget_source": "winget",
+    "launch_executable": "sublime_text.exe",
     "icon_url": "assets/catalog/sublime_text.svg",
     "detect_names": [
       "Sublime Text"
