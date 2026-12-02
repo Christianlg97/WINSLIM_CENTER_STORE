@@ -608,11 +608,12 @@ function modalBackdropIsStatic() {
 async function splashFadeCompletesBeforeRemoval() {
   for (const duration of ['320ms', '0.32s']) {
     const timers = [], cleared = [], listeners = new Map();
-    let removed = 0;
+    let removed = 0, gone = 0;
     const splash = { dataset: {}, classList: { add: name => assert.equal(name, 'done') },
       addEventListener: (name, callback) => listeners.set(name, callback),
       removeEventListener: name => listeners.delete(name), remove: () => removed++ };
-    const ctx = vm.createContext({ document: { getElementById: () => splash }, window: {},
+    const ctx = vm.createContext({ document: { getElementById: () => splash },
+      window: { __resolveBootSplashGone: () => gone++ },
       afterFirstPaint: () => Promise.resolve(), performance: { now: () => 0 }, BOOT_SPLASH_MIN_MS: 750,
       getComputedStyle: () => ({ animationDuration: duration }),
       setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
@@ -628,8 +629,10 @@ async function splashFadeCompletesBeforeRemoval() {
     end({ target: {}, animationName: 'splashContentIn' });
     assert.equal(removed, 0, 'Una animación del contenido no corta la salida');
     assert.equal(timers[1].delay, 420, 'El respaldo usa la duración CSS más un margen');
+    assert.equal(gone, 0, 'El escaneo del arranque no empieza con el fundido a medias');
     end({ target: splash, animationName: 'bootSplashOut' });
     assert.equal(removed, 1);
+    assert.equal(gone, 1, 'Retirada la pantalla, el escaneo del arranque puede empezar');
     assert.ok(cleared.includes(2));
     assert.equal(listeners.has('animationend'), false);
   }

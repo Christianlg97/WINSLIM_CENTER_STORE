@@ -3411,6 +3411,14 @@ textarea {
   animation: releaseNotesShimmer 1.2s ease-in-out infinite;
 }
 
+/* Bajo la pantalla de arranque nadie las ve, y su brillo mueve el fondo
+   (`background-position`), que el compositor no anima: en la primera ejecución,
+   sin instantánea, eran cientos de siluetas repintándose en cada fotograma
+   mientras giraba el aro. Empiezan a brillar cuando esa pantalla se ha ido. */
+.boot-splash ~ #app :is(.btn-skeleton, .skeleton-block, .skeleton-lines i) {
+  animation-play-state: paused;
+}
+
 .btn-skeleton {
   width: 92px;
   height: 32px;

@@ -19,12 +19,38 @@ impl CapturedOutput {
 /// GUI applications launched intentionally by the user are not routed through
 /// this helper, so their normal windows remain visible.
 pub fn background(command: &mut Command) -> &mut Command {
+    hidden(command, Priority::Normal)
+}
+
+/// How much of the processor a hidden helper may take from everything else on
+/// the computer, the store's own window included.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Priority {
+    Normal,
+    /// Below normal, for the read-only probes (`*_timeout`): the Start Menu,
+    /// WinGet and Store package listings nobody waits for with the window
+    /// frozen. With the computer just switched on, two PowerShell processes and
+    /// WinGet at normal priority — plus the antivirus examining them — took the
+    /// processor from WebView2 exactly while the start-up animation ran. Below
+    /// normal they only give way when something else needs the CPU; on an idle
+    /// one they take as long as before. Their children (cmd and WinGet behind
+    /// Windows Script Host) inherit the class.
+    Probe,
+}
+
+fn hidden(command: &mut Command, priority: Priority) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        command.creation_flags(match priority {
+            Priority::Normal => CREATE_NO_WINDOW,
+            Priority::Probe => CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+        });
     }
+    #[cfg(not(windows))]
+    let _ = priority;
     command
 }
 
@@ -223,7 +249,7 @@ fn needs_script_host(program: &str) -> bool {
 /// window style 0, because CREATE_NO_WINDOW alone still lets them pop up Windows
 /// Terminal. Every other program is spawned directly with CREATE_NO_WINDOW.
 pub fn hidden_output(program: &str, args: &[&str]) -> std::io::Result<CapturedOutput> {
-    hidden_output_impl(program, args, None, None)
+    hidden_output_impl(program, args, None, None, Priority::Normal)
 }
 
 pub fn hidden_output_cancelable(
@@ -231,7 +257,7 @@ pub fn hidden_output_cancelable(
     args: &[&str],
     cancel: &AtomicBool,
 ) -> std::io::Result<CapturedOutput> {
-    hidden_output_impl(program, args, Some(cancel), None)
+    hidden_output_impl(program, args, Some(cancel), None, Priority::Normal)
 }
 
 /// Runs a read-only helper with a hard upper bound. This is intended for
@@ -242,12 +268,12 @@ pub fn hidden_output_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> std::io::Result<CapturedOutput> {
-    hidden_output_impl(program, args, None, Some(timeout))
+    hidden_output_impl(program, args, None, Some(timeout), Priority::Probe)
 }
 
 pub fn hidden_winget_output(args: &[&str]) -> std::io::Result<CapturedOutput> {
     let _guard = WINGET_EXECUTION_LOCK.lock();
-    hidden_output_impl("winget.exe", args, None, None)
+    hidden_output_impl("winget.exe", args, None, None, Priority::Normal)
 }
 
 pub fn hidden_winget_output_cancelable(
@@ -271,7 +297,7 @@ pub fn hidden_winget_output_cancelable(
                     code: Some(1223),
                 });
             }
-            return hidden_output_impl("winget.exe", args, Some(cancel), None);
+            return hidden_output_impl("winget.exe", args, Some(cancel), None, Priority::Normal);
         }
     }
 }
@@ -303,7 +329,7 @@ pub fn hidden_winget_output_timeout(
             ),
         ));
     }
-    hidden_output_impl("winget.exe", args, None, Some(remaining))
+    hidden_output_impl("winget.exe", args, None, Some(remaining), Priority::Probe)
 }
 
 /// Runs an elevated command through UAC and waits for it to finish, returning
@@ -725,11 +751,12 @@ fn direct_hidden_output(
     args: &[&str],
     cancel: Option<&AtomicBool>,
     timeout: Option<Duration>,
+    priority: Priority,
 ) -> std::io::Result<CapturedOutput> {
     use std::io::Read;
 
     let mut command = Command::new(program);
-    background(&mut command);
+    hidden(&mut command, priority);
     let mut child = command
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -892,6 +919,27 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_probe_yields_the_processor_and_other_helpers_do_not() {
+        let class_of = |output: std::io::Result<CapturedOutput>| {
+            String::from_utf8_lossy(&output.expect("no se pudo ejecutar powershell").stdout)
+                .trim()
+                .to_string()
+        };
+        let args = [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-Process -Id $PID).PriorityClass",
+        ];
+        assert_eq!(
+            class_of(hidden_output_timeout("powershell.exe", &args, Duration::from_secs(60))),
+            "BelowNormal"
+        );
+        assert_eq!(class_of(hidden_output("powershell.exe", &args)), "Normal");
+    }
+
+    #[test]
     fn a_registered_uninstaller_whose_path_has_spaces_really_runs() {
         let root = std::env::temp_dir().join(format!(
             "winslimcenter-uninstall-test-{}",
@@ -919,6 +967,7 @@ fn hidden_output_impl(
     args: &[&str],
     cancel: Option<&AtomicBool>,
     timeout: Option<Duration>,
+    priority: Priority,
 ) -> std::io::Result<CapturedOutput> {
     #[cfg(windows)]
     {
@@ -931,7 +980,7 @@ fn hidden_output_impl(
         );
 
         if !needs_script_host(program) {
-            return direct_hidden_output(program, args, cancel, timeout);
+            return direct_hidden_output(program, args, cancel, timeout, priority);
         }
 
         let unique = format!(
@@ -975,7 +1024,7 @@ fn hidden_output_impl(
         fs::write(&vbs_path, vbs_script)?;
 
         let mut wscript = Command::new("wscript.exe");
-        background(&mut wscript);
+        hidden(&mut wscript, priority);
         let mut child = wscript
             .args(["//B", "//NoLogo", &vbs_path.to_string_lossy()])
             .spawn()?;
@@ -1051,6 +1100,6 @@ fn hidden_output_impl(
 
     #[cfg(not(windows))]
     {
-        direct_hidden_output(program, args, cancel, timeout)
+        direct_hidden_output(program, args, cancel, timeout, priority)
     }
 }

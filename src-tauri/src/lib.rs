@@ -947,7 +947,28 @@ async fn refresh_statuses(app: AppHandle) -> Result<HashMap<String, AppStatus>, 
     let cleanup_app = app.clone();
     let statuses = rebuild_statuses_async(app, true).await?;
     schedule_startup_cleanup(cleanup_app);
+    publish_center_shortcut_once();
     Ok(statuses)
+}
+
+/// Open-Shell only finds what has a shortcut under `shell:programs`, so the
+/// store leaves one there the first time it runs. Written after the first
+/// complete scan, like the cleanup: it costs a PowerShell process, and from
+/// `setup` that process started on a first run just as the window appeared,
+/// against WebView2 creating its profile, and the start-up animation stuttered.
+fn publish_center_shortcut_once() {
+    static PUBLISHED: std::sync::Once = std::sync::Once::new();
+    PUBLISHED.call_once(|| {
+        if let Ok(executable) = std::env::current_exe() {
+            std::thread::spawn(move || {
+                start_menu::publish_if_missing(
+                    CENTER_START_MENU_FOLDER,
+                    CENTER_START_MENU_FOLDER,
+                    &executable,
+                );
+            });
+        }
+    });
 }
 
 #[tauri::command]
@@ -4693,7 +4714,7 @@ pub fn run() {
             let catalog = store::load_catalog(&catalog_path);
             let installed = store::load_installed();
             // Keep the first window responsive. The complete Windows, Start Apps and
-            // Winget scan starts from the frontend after its first visible frame.
+            // Winget scan starts from the frontend once the start-up screen is gone.
             let repo_entries = store::load_repo_entries();
             let mut detection_catalog = catalog.clone();
             for entry in repo_entries.values() {
@@ -4722,19 +4743,6 @@ pub fn run() {
             logger::info("startup", format!("Carpeta de aplicaciones: {}", paths::apps_root().display()));
             logger::info("startup", format!("Carpeta de descargas: {}", paths::downloads_dir().display()));
 
-            // Open-Shell only finds what has a shortcut under `shell:programs`,
-            // so the store leaves one there the first time it runs. It goes on a
-            // thread of its own because writing it costs a PowerShell process,
-            // and the first window must not wait for that.
-            if let Ok(executable) = std::env::current_exe() {
-                std::thread::spawn(move || {
-                    start_menu::publish_if_missing(
-                        CENTER_START_MENU_FOLDER,
-                        CENTER_START_MENU_FOLDER,
-                        &executable,
-                    );
-                });
-            }
             app.manage(AppState {
                 catalog_path: Mutex::new(catalog_path),
                 catalog: Mutex::new(catalog),

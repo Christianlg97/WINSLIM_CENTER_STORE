@@ -6614,9 +6614,23 @@ function watchConnection() {
 /// ella sólo se veía un destello antes del fundido.
 const BOOT_SPLASH_MIN_MS = 750;
 
+/// Se cumple cuando la pantalla de arranque ya se ha ido del todo: lo pesado del
+/// arranque (procesos de Windows, WinGet) espera a que acabe su animación.
+window.__bootSplashGone = new Promise((resolve) => {
+  window.__resolveBootSplashGone = resolve;
+});
+
+/// Lo más que espera el escaneo del arranque a esa salida, por si la pantalla
+/// no llegara a irse nunca.
+const STARTUP_SCAN_MAX_WAIT_MS = 3000;
+
 function dismissBootSplash() {
   const splash = document.getElementById("boot-splash");
-  if (!splash || splash.dataset.leaving) return;
+  if (!splash) {
+    window.__resolveBootSplashGone?.();
+    return;
+  }
+  if (splash.dataset.leaving) return;
   splash.dataset.leaving = "true";
   // La ventana puede seguir oculta esperando al logotipo y la letra: el mínimo
   // cuenta desde que se muestra, no desde que la tienda está lista debajo.
@@ -6630,6 +6644,7 @@ function dismissBootSplash() {
         clearTimeout(cleanupTimer);
         splash.removeEventListener("animationend", onEnd);
         splash.remove();
+        window.__resolveBootSplashGone?.();
       };
       const onEnd = (event) => {
         // El logo y el texto también animan: solo la salida de la capa completa
@@ -6667,8 +6682,16 @@ async function finishStartupInBackground() {
   // Se crea antes de esperar a que se pinte la ventana: lo que se pulse desde
   // el primer momento ya tiene a qué esperar.
   statusVerification = (async () => {
-    // Dos fotogramas para que WebView pinte la tienda completa antes de lanzar
-    // los procesos de Windows, el menú Inicio y WinGet.
+    // La animación de entrada primero. Con el equipo recién encendido, o la
+    // primera vez, dos PowerShell, WinGet y el antivirus que los examina se
+    // quedaban el procesador mientras giraba el aro y se descubría la tienda, y
+    // la entrada daba tirones durante los dos primeros segundos. El escaneo
+    // espera a que la pantalla de arranque se haya ido y a dos fotogramas con
+    // la tienda pintada; las fichas sin respuesta siguen con su silueta.
+    await Promise.race([
+      window.__bootSplashGone ?? Promise.resolve(),
+      new Promise((resolve) => setTimeout(resolve, STARTUP_SCAN_MAX_WAIT_MS)),
+    ]);
     await afterFirstPaint();
     // Lo instalado desde la Microsoft Store sale de Windows sin ir a la red y
     // va a la par que el escaneo, que tarda más: sin ello «Aplicaciones instaladas»
