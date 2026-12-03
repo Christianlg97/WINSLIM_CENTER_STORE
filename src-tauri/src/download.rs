@@ -12,6 +12,11 @@ const USER_AGENT: &str = "CenterAppStore/5.0";
 const HTTP_METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const DOWNLOAD_HEADERS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const DOWNLOAD_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Seconds to wait before each attempt to carry on a transfer whose connection
+/// dropped. About half a minute in all: enough for a VPN being shut down or a
+/// Wi-Fi hand-over, short enough that a network that is really gone still ends
+/// in an error the user gets to see.
+const DOWNLOAD_RESUME_DELAYS: [u64; 5] = [1, 2, 4, 8, 15];
 
 /// One connection pool for every HTTP operation performed by the store.
 ///
@@ -835,6 +840,108 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_resumed_answer_says_where_it_starts() {
+        assert_eq!(content_range_start("bytes 1048576-2097151/2097152"), Some(1_048_576));
+        assert_eq!(content_range_start(" bytes 0-9/10 "), Some(0));
+        assert_eq!(content_range_start("bytes */2097152"), None);
+        assert_eq!(content_range_start("items 5-9/10"), None);
+    }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !data.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).unwrap() == 0 {
+                break;
+            }
+            data.push(byte[0]);
+        }
+        String::from_utf8_lossy(&data).to_ascii_lowercase()
+    }
+
+    /// Un servidor local que anuncia el archivo entero, corta la conexión a
+    /// mitad y, en la segunda petición, atiende el `Range` o lo ignora y manda
+    /// el archivo completo otra vez. Devuelve la segunda petición recibida.
+    fn serve_with_a_cut(
+        body: Vec<u8>,
+        cut_at: usize,
+        honour_range: bool,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/paquete.msix", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            read_request(&mut first);
+            write!(
+                first,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\
+                 Content-Type: application/octet-stream\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            first.write_all(&body[..cut_at]).unwrap();
+            first.flush().unwrap();
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            let request = read_request(&mut second);
+            let start = if honour_range { cut_at } else { 0 };
+            let head = if honour_range {
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}/{}\r\n",
+                    body.len() - 1,
+                    body.len()
+                )
+            } else {
+                "HTTP/1.1 200 OK\r\n".to_string()
+            };
+            write!(
+                second,
+                "{head}Content-Length: {}\r\nContent-Type: application/octet-stream\r\n\
+                 Connection: close\r\n\r\n",
+                body.len() - start
+            )
+            .unwrap();
+            second.write_all(&body[start..]).unwrap();
+            second.flush().unwrap();
+            request
+        });
+        (url, server)
+    }
+
+    fn download_cut_once(honour_range: bool) -> (Vec<u8>, Vec<u8>, String) {
+        let body: Vec<u8> = (0..200_000_u32).map(|index| (index % 251) as u8).collect();
+        let (url, server) = serve_with_a_cut(body.clone(), 70_000, honour_range);
+        let dest = std::env::temp_dir().join(format!(
+            "winslimcenter-reanudar-{}-{honour_range}.msix",
+            std::process::id()
+        ));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let result = runtime.block_on(download_url(&url, &dest, &DownloadFlags::new(), |_, _, _| {}));
+        let written = std::fs::read(&dest).unwrap_or_default();
+        let _ = std::fs::remove_file(&dest);
+        result.unwrap();
+        (body, written, server.join().unwrap())
+    }
+
+    #[test]
+    fn a_download_cut_midway_carries_on_from_where_it_stopped() {
+        let (body, written, second_request) = download_cut_once(true);
+        assert!(second_request.contains("range: bytes=70000-"), "{second_request}");
+        assert_eq!(written.len(), body.len());
+        assert!(written == body, "lo reanudado no casa con el original");
+    }
+
+    #[test]
+    fn a_server_that_ignores_range_restarts_the_file_instead_of_doubling_it() {
+        let (body, written, _) = download_cut_once(false);
+        assert_eq!(written.len(), body.len());
+        assert!(written == body, "lo descargado de nuevo no casa con el original");
+    }
+
     /// Sonda de red, solo lectura: cada `download_page` del catálogo leída con
     /// el mismo cliente que usa la tienda. Las webs tras Cloudflare responden
     /// según la huella TLS de quien pregunta, así que ni un navegador ni otro
@@ -1204,6 +1311,126 @@ async fn file_looks_like_html(path: &Path) -> bool {
         || trimmed.contains("<head>") && trimmed.contains("<body")
 }
 
+fn is_html_response(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
+}
+
+/// What went wrong with a connection, in words worth showing.
+///
+/// reqwest reports any failure while reading a body as "error decoding response
+/// body", even when nothing was being decoded and the connection simply dropped.
+/// The real cause sits at the bottom of the source chain (on Windows, the
+/// system's own localized message, such as error 10054).
+fn connection_error_detail(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        return "tiempo de espera agotado".into();
+    }
+    let mut cause: &dyn std::error::Error = error;
+    let mut depth = 0;
+    while let Some(next) = cause.source() {
+        cause = next;
+        depth += 1;
+    }
+    if depth == 0 && (error.is_body() || error.is_decode()) {
+        return "conexión interrumpida".into();
+    }
+    cause.to_string()
+}
+
+/// The first byte a `Content-Range: bytes START-END/TOTAL` answer starts at.
+fn content_range_start(value: &str) -> Option<u64> {
+    value
+        .trim()
+        .strip_prefix("bytes")?
+        .trim_start()
+        .split('-')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// A transfer picked up again after its connection dropped: from where it
+/// stopped when the server honours `Range`, or from the first byte when it
+/// answers with the whole file.
+struct Reopened {
+    response: reqwest::Response,
+    from_start: bool,
+}
+
+/// Asks again for a transfer that was cut after `offset` bytes.
+async fn reopen_from(
+    client: &reqwest::Client,
+    url: &str,
+    offset: u64,
+) -> Result<Reopened, String> {
+    let mut request = client.get(url);
+    if offset > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+    }
+    let response = match tokio::time::timeout(DOWNLOAD_HEADERS_TIMEOUT, request.send()).await {
+        Err(_) => return Err("el servidor no respondió en 30 segundos".into()),
+        Ok(Err(error)) => return Err(connection_error_detail(&error)),
+        Ok(Ok(response)) => response,
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        let start = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(content_range_start);
+        // Appending bytes from anywhere else would corrupt the file silently.
+        return if offset > 0 && start == Some(offset) {
+            Ok(Reopened { response, from_start: false })
+        } else {
+            Err(format!("el servidor reanudó en un punto distinto del byte {offset}"))
+        };
+    }
+    if !status.is_success() {
+        return Err(format!("el servidor respondió HTTP {status}"));
+    }
+    if is_html_response(&response) {
+        return Err("el enlace devolvió una página web en lugar del archivo".into());
+    }
+    Ok(Reopened { response, from_start: true })
+}
+
+/// The pause before reconnecting. A cancellation ends it at once, and a
+/// download the user paused in the meantime stays paused until resumed.
+async fn wait_before_resume(
+    flags: &DownloadFlags,
+    delay_secs: u64,
+    pausable: bool,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(delay_secs);
+    while tokio::time::Instant::now() < deadline {
+        if flags.cancel.load(Ordering::SeqCst) {
+            return Err("Descarga cancelada".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    if pausable {
+        wait_if_paused(flags).await?;
+    }
+    Ok(())
+}
+
+/// Empties a partly written download so it can start over from the first byte.
+async fn rewind(file: &mut tokio::io::BufWriter<tokio::fs::File>) -> std::io::Result<()> {
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+    file.flush().await?;
+    let inner = file.get_mut();
+    inner.set_len(0).await?;
+    inner.seek(std::io::SeekFrom::Start(0)).await?;
+    Ok(())
+}
+
 pub async fn download_url(
     url: &str,
     dest: &Path,
@@ -1288,16 +1515,11 @@ pub async fn download_url(
         }
     };
 
-    if resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.to_ascii_lowercase().contains("text/html"))
-    {
+    if is_html_response(&resp) {
         return Err("El enlace devolvió una página web en lugar de un archivo descargable".into());
     }
 
-    let total = resp.content_length().unwrap_or(0);
+    let mut total = resp.content_length().unwrap_or(0);
     crate::logger::info(
         "download",
         format!("Respuesta HTTP aceptada: tamaño_esperado={total} bytes"),
@@ -1332,6 +1554,9 @@ pub async fn download_url(
     // that fast.
     let mut last_report: Option<std::time::Instant> = None;
     const REPORT_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+    // Reconnections spent on this download. Not refilled after a successful
+    // resume, so a link that keeps dropping still ends.
+    let mut resumes = 0_usize;
 
     use tokio::io::AsyncWriteExt;
 
@@ -1387,14 +1612,105 @@ pub async fn download_url(
                 }
             }
         };
-        let Some(chunk) = next_chunk else {
-            break;
-        };
         if flags.cancel.load(Ordering::SeqCst) {
             drop(file);
             let _ = tokio::fs::remove_file(dest).await;
             return Err("Descarga cancelada".into());
         }
+        // A dropped connection is not the end of the download. Shutting down a
+        // VPN, a Wi-Fi hand-over or a server recycling its connections cuts
+        // every transfer in flight at once, and the network is usually back
+        // within seconds: a batch update lost two Store packages that way when
+        // Cloudflare WARP was closed for its own update.
+        let cut = match next_chunk {
+            Some(Ok(chunk)) => Ok(chunk),
+            // Everything announced has arrived; a reset while closing costs
+            // nothing, and the size, HTML and digest checks still run.
+            Some(Err(_)) if total > 0 && downloaded == total => break,
+            Some(Err(error)) => Err(connection_error_detail(&error)),
+            None if total > 0 && downloaded < total => Err(format!(
+                "el servidor cerró la conexión con {downloaded} de {total} bytes"
+            )),
+            None => break,
+        };
+        let chunk = match cut {
+            Ok(chunk) => chunk,
+            Err(mut detail) => {
+                let reopened = loop {
+                    let Some(&delay) = DOWNLOAD_RESUME_DELAYS.get(resumes) else {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(dest).await;
+                        return Err(format!(
+                            "La conexión se cortó durante la descarga y no se pudo reanudar \
+                             tras {} intentos: {detail}",
+                            DOWNLOAD_RESUME_DELAYS.len()
+                        ));
+                    };
+                    resumes += 1;
+                    crate::logger::warn(
+                        "download",
+                        format!(
+                            "Conexión cortada con {downloaded} de {total} bytes ({detail}); \
+                             reintento {resumes}/{} en {delay} s: destino={}",
+                            DOWNLOAD_RESUME_DELAYS.len(),
+                            dest.display()
+                        ),
+                    );
+                    let percent = downloaded
+                        .saturating_mul(100)
+                        .checked_div(total)
+                        .map(|value| value.min(100) as u32)
+                        .unwrap_or(0);
+                    on_progress(
+                        percent,
+                        transfer_status(
+                            &format!("Reconectando ({resumes}/{})", DOWNLOAD_RESUME_DELAYS.len()),
+                            downloaded,
+                            total,
+                            None,
+                        ),
+                        is_pausable,
+                    );
+                    if let Err(error) = wait_before_resume(flags, delay, is_pausable).await {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(dest).await;
+                        return Err(error);
+                    }
+                    match reopen_from(client, url, downloaded).await {
+                        Ok(reopened) => break reopened,
+                        Err(error) => detail = error,
+                    }
+                };
+                if reopened.from_start {
+                    // The server ignored `Range` and is sending the whole file
+                    // again: keeping what had arrived would store it twice.
+                    if let Err(error) = rewind(&mut file).await {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(dest).await;
+                        return Err(error.to_string());
+                    }
+                    downloaded = 0;
+                    total = reopened.response.content_length().unwrap_or(0);
+                }
+                crate::logger::info(
+                    "download",
+                    if reopened.from_start {
+                        format!("Descarga reiniciada desde el principio: destino={}", dest.display())
+                    } else {
+                        format!(
+                            "Descarga reanudada en el byte {downloaded}: destino={}",
+                            dest.display()
+                        )
+                    },
+                );
+                // The speed window would otherwise average across the outage, or
+                // see the count go backwards after a restart.
+                rate = TransferRate::new();
+                last_report = None;
+                stream = reopened.response.bytes_stream();
+                continue;
+            }
+        };
         if is_pausable {
             if let Err(error) = wait_if_paused(flags).await {
                 drop(file);
@@ -1402,15 +1718,6 @@ pub async fn download_url(
                 return Err(error);
             }
         }
-
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(error) => {
-                drop(file);
-                let _ = tokio::fs::remove_file(dest).await;
-                return Err(error.to_string());
-            }
-        };
         if let Err(error) = file.write_all(&chunk).await {
             drop(file);
             let _ = tokio::fs::remove_file(dest).await;
