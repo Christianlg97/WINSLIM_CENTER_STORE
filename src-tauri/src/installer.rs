@@ -1498,6 +1498,26 @@ async fn run_installer_over_async(
     }
 }
 
+/// Temp folder handed to NSIS setups instead of the user's `%TEMP%`.
+///
+/// An electron-builder setup that updates an existing copy runs the old
+/// uninstaller with `--updated`, which first moves every installed file to
+/// `$PLUGINSDIR\old-install\<same relative path>` so it can roll back. NSIS
+/// renames without long-path support, so that destination has to fit in
+/// MAX_PATH, and `<user temp>\nsXXXXX.tmp\old-install` is longer than the
+/// install folder it mirrors. LM Studio Bionic ships LibreOffice deep inside
+/// `resources\app\.webpack-bionic\...`; with `C:\Users\<name>\AppData\Local\Temp`
+/// one of its files ended a character over, the uninstaller put everything back
+/// and the setup quit with code 2, leaving the old version in place.
+/// `%SystemRoot%\Temp` is much shorter, is where NSIS itself falls back, and is
+/// writable because the store runs elevated; a folder an elevated process
+/// creates there is also closed to standard users, unlike the user's temp.
+fn nsis_temp_dir() -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot").filter(|value| !value.is_empty())?;
+    let temp = PathBuf::from(root).join("Temp");
+    temp.is_dir().then_some(temp)
+}
+
 fn run_installer_in_background(
     app: &Value,
     installer_path: &Path,
@@ -1561,6 +1581,15 @@ fn run_installer_in_background(
         crate::process::background(&mut command);
     }
     command.args(&args);
+    if ext == "exe" && family == InstallerFamily::Nsis {
+        if let Some(temp) = nsis_temp_dir() {
+            crate::logger::debug(
+                "installer",
+                format!("Carpeta temporal del setup NSIS: {}", temp.display()),
+            );
+            command.env("TEMP", &temp).env("TMP", &temp);
+        }
+    }
     if let Some(argument) = target_argument.as_deref() {
         #[cfg(windows)]
         {
