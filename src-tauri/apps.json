@@ -564,6 +564,11 @@
     "section": "Multimedia",
     "source_type": "wget",
     "download_url": "https://download.scdn.co/SpotifySetup.exe",
+    "installer_args": [
+      "/silent",
+      "/skip-app-launch"
+    ],
+    "installer_unelevated": true,
     "winget_id": "Spotify.Spotify",
     "accent_color": "#1db954",
     "detect_names": [

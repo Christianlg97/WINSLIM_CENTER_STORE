@@ -222,6 +222,395 @@ pub fn launch_as_interactive_user(
     }
 }
 
+/// How a program started by [`run_unelevated_and_wait`] came to an end.
+pub enum UnelevatedExit {
+    /// It finished on its own with this exit code.
+    Finished(Option<i32>),
+    /// `cancel` was raised first and its process tree was terminated.
+    Cancelled(std::io::Result<()>),
+}
+
+/// Runs a program with the user's standard (non-elevated) rights and waits for
+/// it, returning its real exit code.
+///
+/// WinSlimCenter always runs elevated and every process it spawns inherits that
+/// token. A few setups refuse it outright: Spotify's stops with "Please install
+/// Spotify using a normal account instead of an Administrator account" (its
+/// WinGet manifest says `ElevationRequirement: elevationProhibited`). Explorer's
+/// token is the one a double click would use, so it goes first. When there is
+/// no Explorer, Explorer is elevated itself (built-in Administrator without
+/// Admin Approval Mode) or the Secondary Logon service is off, a SAFER "normal
+/// user" copy of the store's own token at medium integrity is used, which is
+/// what `runas /trustlevel:0x20000` does. Both keep the same user, so HKCU and
+/// `%APPDATA%` are the ones the store sees.
+///
+/// Unlike [`launch_as_interactive_user`], the process handle stays here: the
+/// wait ends with the program itself and the exit code is its own.
+pub fn run_unelevated_and_wait(
+    executable: &Path,
+    arguments: &str,
+    working_directory: Option<&Path>,
+    hidden: bool,
+    cancel: &AtomicBool,
+) -> Result<UnelevatedExit, String> {
+    #[cfg(windows)]
+    {
+        let started = unelevated::start(executable, arguments, working_directory, hidden)?;
+        crate::logger::info(
+            "process-user",
+            format!(
+                "Proceso iniciado sin permisos de administrador ({}): ejecutable={}, argumentos={arguments}, pid={}",
+                started.how,
+                executable.display(),
+                started.pid
+            ),
+        );
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                crate::logger::warn(
+                    "process-user",
+                    format!(
+                        "Cancelación solicitada: ejecutable={}, pid={}",
+                        executable.display(),
+                        started.pid
+                    ),
+                );
+                let termination = terminate_process_tree(started.pid);
+                let _ = unelevated::wait(&started, 5_000);
+                return Ok(UnelevatedExit::Cancelled(termination));
+            }
+            if let Some(code) = unelevated::wait(&started, 150)? {
+                return Ok(UnelevatedExit::Finished(Some(code)));
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (executable, arguments, working_directory, hidden, cancel);
+        Err("La ejecución sin permisos de administrador solo está disponible en Windows.".into())
+    }
+}
+
+#[cfg(windows)]
+mod unelevated {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::Security::AppLocker::{
+        SaferCloseLevel, SaferComputeTokenFromLevel, SaferCreateLevel,
+        SAFER_COMPUTE_TOKEN_FROM_LEVEL_FLAGS, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN,
+        SAFER_SCOPEID_USER,
+    };
+    use windows::Win32::Security::{
+        AllocateAndInitializeSid, DuplicateTokenEx, FreeSid, GetLengthSid, GetTokenInformation,
+        SecurityImpersonation, SetTokenInformation, TokenElevation, TokenIntegrityLevel,
+        TokenPrimary, PSID, SAFER_LEVEL_HANDLE, SECURITY_MANDATORY_LABEL_AUTHORITY,
+        SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
+        TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{
+        CreateProcessAsUserW, CreateProcessWithTokenW, GetExitCodeProcess, OpenProcess,
+        OpenProcessToken, WaitForSingleObject, CREATE_PROCESS_LOGON_FLAGS,
+        PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        STARTF_USESHOWWINDOW, STARTUPINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetShellWindow, GetWindowThreadProcessId, SW_HIDE,
+    };
+
+    // winnt.h: SECURITY_MANDATORY_MEDIUM_RID and SE_GROUP_INTEGRITY. Spelled
+    // out to avoid pulling in the whole SystemServices module for two numbers.
+    const MEDIUM_INTEGRITY_RID: u32 = 0x2000;
+    const SE_GROUP_INTEGRITY: u32 = 0x20;
+
+    pub struct Owned(HANDLE);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    pub struct Started {
+        process: Owned,
+        pub pid: u32,
+        pub how: &'static str,
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn is_elevated(token: HANDLE) -> bool {
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut returned = 0u32;
+        unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned,
+            )
+        }
+        // A token whose state cannot be read is not trusted to be standard.
+        .map(|()| elevation.TokenIsElevated != 0)
+        .unwrap_or(true)
+    }
+
+    /// A primary copy of the token of the process that owns the desktop:
+    /// Explorer, with the user's filtered rights under UAC.
+    fn shell_token() -> Result<Owned, String> {
+        let shell = unsafe { GetShellWindow() };
+        if shell.is_invalid() {
+            return Err("no hay escritorio de Explorer en esta sesión".into());
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(shell, Some(&mut pid)) };
+        if pid == 0 {
+            return Err("no se pudo identificar el proceso de Explorer".into());
+        }
+        let process = Owned(
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+                .map_err(|error| format!("no se pudo abrir Explorer (pid {pid}): {error}"))?,
+        );
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut token) }
+            .map_err(|error| format!("no se pudo leer el token de Explorer: {error}"))?;
+        let token = Owned(token);
+        if is_elevated(token.0) {
+            return Err("Explorer también se ejecuta con permisos de administrador".into());
+        }
+        let mut primary = HANDLE::default();
+        unsafe {
+            DuplicateTokenEx(
+                token.0,
+                TOKEN_QUERY
+                    | TOKEN_DUPLICATE
+                    | TOKEN_ASSIGN_PRIMARY
+                    | TOKEN_ADJUST_DEFAULT
+                    | TOKEN_ADJUST_SESSIONID,
+                None,
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut primary,
+            )
+        }
+        .map_err(|error| format!("no se pudo duplicar el token de Explorer: {error}"))?;
+        Ok(Owned(primary))
+    }
+
+    /// The store's own token as a SAFER "normal user": the Administrators group
+    /// left deny-only and the admin privileges removed. The integrity label is
+    /// set to medium explicitly instead of trusting SAFER to lower it.
+    fn standard_user_token() -> Result<Owned, String> {
+        let mut level = SAFER_LEVEL_HANDLE::default();
+        unsafe {
+            SaferCreateLevel(
+                SAFER_SCOPEID_USER,
+                SAFER_LEVELID_NORMALUSER,
+                SAFER_LEVEL_OPEN,
+                &mut level,
+                None,
+            )
+        }
+        .map_err(|error| format!("SAFER no pudo crear el nivel de usuario estándar: {error}"))?;
+        let mut token = HANDLE::default();
+        let computed = unsafe {
+            SaferComputeTokenFromLevel(
+                level,
+                None,
+                &mut token,
+                SAFER_COMPUTE_TOKEN_FROM_LEVEL_FLAGS(0),
+                None,
+            )
+        };
+        unsafe {
+            let _ = SaferCloseLevel(level);
+        }
+        computed.map_err(|error| {
+            format!("SAFER no pudo calcular el token de usuario estándar: {error}")
+        })?;
+        let token = Owned(token);
+
+        let mut medium = PSID::default();
+        unsafe {
+            AllocateAndInitializeSid(
+                &SECURITY_MANDATORY_LABEL_AUTHORITY,
+                1,
+                MEDIUM_INTEGRITY_RID,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                &mut medium,
+            )
+        }
+        .map_err(|error| format!("no se pudo crear la etiqueta de integridad media: {error}"))?;
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: medium,
+                Attributes: SE_GROUP_INTEGRITY,
+            },
+        };
+        let size =
+            std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + unsafe { GetLengthSid(medium) };
+        let labelled = unsafe {
+            SetTokenInformation(
+                token.0,
+                TokenIntegrityLevel,
+                &label as *const TOKEN_MANDATORY_LABEL as *const c_void,
+                size,
+            )
+        };
+        unsafe {
+            FreeSid(medium);
+        }
+        labelled
+            .map_err(|error| format!("no se pudo bajar el token a integridad media: {error}"))?;
+        Ok(token)
+    }
+
+    fn started(info: PROCESS_INFORMATION, how: &'static str) -> Started {
+        unsafe {
+            let _ = CloseHandle(info.hThread);
+        }
+        Started {
+            process: Owned(info.hProcess),
+            pid: info.dwProcessId,
+            how,
+        }
+    }
+
+    pub fn start(
+        executable: &Path,
+        arguments: &str,
+        working_directory: Option<&Path>,
+        hidden: bool,
+    ) -> Result<Started, String> {
+        // No application name: Windows then resolves a bare `msiexec.exe` the
+        // usual way (system folders, PATH) instead of only in the working folder.
+        let mut line = format!("\"{}\"", executable.display());
+        if !arguments.trim().is_empty() {
+            line.push(' ');
+            line.push_str(arguments.trim());
+        }
+        let directory: Option<Vec<u16>> = working_directory
+            .filter(|path| path.is_dir())
+            .map(|path| path.as_os_str().encode_wide().chain(Some(0)).collect());
+        let directory_ptr = directory
+            .as_ref()
+            .map(|wide| PCWSTR(wide.as_ptr()))
+            .unwrap_or(PCWSTR::null());
+        // Secondary Logon does not take CREATE_NO_WINDOW, so a hidden program is
+        // hidden through its first ShowWindow, which also covers a console.
+        let mut desktop = wide("winsta0\\default");
+        let mut startup = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: PWSTR(desktop.as_mut_ptr()),
+            ..Default::default()
+        };
+        if hidden {
+            startup.dwFlags |= STARTF_USESHOWWINDOW;
+            startup.wShowWindow = SW_HIDE.0 as u16;
+        }
+
+        let mut failures = Vec::new();
+        match shell_token() {
+            Ok(token) => {
+                let mut command_line = wide(&line);
+                let mut info = PROCESS_INFORMATION::default();
+                match unsafe {
+                    CreateProcessWithTokenW(
+                        token.0,
+                        CREATE_PROCESS_LOGON_FLAGS(0),
+                        PCWSTR::null(),
+                        Some(PWSTR(command_line.as_mut_ptr())),
+                        PROCESS_CREATION_FLAGS(0),
+                        None,
+                        directory_ptr,
+                        &startup,
+                        &mut info,
+                    )
+                } {
+                    Ok(()) => return Ok(started(info, "token de Explorer")),
+                    Err(error) => failures.push(format!("con el token de Explorer: {error}")),
+                }
+            }
+            Err(error) => failures.push(error),
+        }
+
+        crate::logger::warn(
+            "process-user",
+            format!(
+                "Sin el token de Explorer ({}); se usa un token de usuario estándar",
+                failures.join("; ")
+            ),
+        );
+        let token = standard_user_token().map_err(|error| {
+            failures.push(error);
+            failures.join("; ")
+        })?;
+        let mut command_line = wide(&line);
+        let mut info = PROCESS_INFORMATION::default();
+        match unsafe {
+            CreateProcessAsUserW(
+                Some(token.0),
+                PCWSTR::null(),
+                Some(PWSTR(command_line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                PROCESS_CREATION_FLAGS(0),
+                None,
+                directory_ptr,
+                &startup,
+                &mut info,
+            )
+        } {
+            Ok(()) => Ok(started(info, "token de usuario estándar")),
+            Err(error) => {
+                failures.push(format!("con el token de usuario estándar: {error}"));
+                Err(failures.join("; "))
+            }
+        }
+    }
+
+    /// Waits up to `milliseconds` and returns the exit code once it has ended.
+    pub fn wait(started: &Started, milliseconds: u32) -> Result<Option<i32>, String> {
+        let event = unsafe { WaitForSingleObject(started.process.0, milliseconds) };
+        if event == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if event != WAIT_OBJECT_0 {
+            return Err(format!(
+                "No se pudo esperar al proceso {}: {}",
+                started.pid,
+                windows::core::Error::from_win32()
+            ));
+        }
+        let mut code = 0u32;
+        unsafe { GetExitCodeProcess(started.process.0, &mut code) }.map_err(|error| {
+            format!(
+                "No se pudo leer el código de salida del proceso {}: {error}",
+                started.pid
+            )
+        })?;
+        Ok(Some(code as i32))
+    }
+}
+
 /// Programs that keep opening a console window despite CREATE_NO_WINDOW because
 /// Windows resolves them through a Store app execution alias. Only these need
 /// the much slower Windows Script Host detour; everything else is spawned
@@ -903,6 +1292,75 @@ fn direct_hidden_output(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    fn system32(program: &str) -> PathBuf {
+        PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+            .join("System32")
+            .join(program)
+    }
+
+    fn system_cmd() -> PathBuf {
+        system32("cmd.exe")
+    }
+
+    #[test]
+    fn an_unelevated_program_returns_its_own_exit_code() {
+        let cancel = AtomicBool::new(false);
+        let outcome = run_unelevated_and_wait(&system_cmd(), "/c exit 7", None, true, &cancel)
+            .expect("no se pudo iniciar cmd sin permisos de administrador");
+        assert!(matches!(outcome, UnelevatedExit::Finished(Some(7))));
+    }
+
+    #[test]
+    fn an_unelevated_program_runs_at_medium_integrity() {
+        // findstr exits with 0 when the label is among the token's groups and
+        // with 1 when it is not. S-1-16-8192 is medium, S-1-16-12288 the label
+        // of an elevated token: the meaningful check when the tests run
+        // elevated, like the store. Full paths, because a PATH with Git's
+        // `usr\bin` first hands cmd a `whoami` that does not know `/groups`.
+        let label_present = |label: &str| {
+            let cancel = AtomicBool::new(false);
+            let arguments = format!(
+                "/c {} /groups | {} {label} >nul",
+                system32("whoami.exe").display(),
+                system32("findstr.exe").display()
+            );
+            match run_unelevated_and_wait(&system_cmd(), &arguments, None, true, &cancel)
+                .expect("no se pudo iniciar cmd sin permisos de administrador")
+            {
+                UnelevatedExit::Finished(Some(0)) => true,
+                UnelevatedExit::Finished(Some(1)) => false,
+                UnelevatedExit::Finished(code) => panic!("whoami/findstr terminó con {code:?}"),
+                UnelevatedExit::Cancelled(_) => panic!("nadie canceló la comprobación"),
+            }
+        };
+        assert!(label_present("S-1-16-8192"), "el proceso no corre con integridad media");
+        assert!(!label_present("S-1-16-12288"), "el proceso conserva la integridad alta");
+    }
+
+    #[test]
+    fn a_cancelled_unelevated_program_is_terminated() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let trigger = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            trigger.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let outcome = run_unelevated_and_wait(
+            &system_cmd(),
+            "/c ping -n 30 127.0.0.1 >nul",
+            None,
+            true,
+            &cancel,
+        )
+        .expect("no se pudo iniciar cmd sin permisos de administrador");
+        assert!(matches!(outcome, UnelevatedExit::Cancelled(Ok(()))));
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "el proceso cancelado siguió vivo"
+        );
+    }
 
     #[test]
     fn a_talkative_hidden_process_does_not_deadlock_on_its_own_output() {

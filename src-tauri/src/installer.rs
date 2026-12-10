@@ -422,6 +422,14 @@ fn installer_runs_hidden(app: &Value, installer_path: &Path) -> bool {
     ext != "exe" || !app_installer_args(app, installer_path).is_empty()
 }
 
+/// Whether the catalog marks the setup as one that refuses an elevated token
+/// (`installer_unelevated`), so it has to run with the user's standard rights.
+fn installer_runs_unelevated(app: &Value) -> bool {
+    app.get("installer_unelevated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// The catalog entry with `installer_system_args` added to its switches, when
 /// the copy being replaced is installed for every user (under Program Files).
 ///
@@ -1518,6 +1526,59 @@ fn nsis_temp_dir() -> Option<PathBuf> {
     temp.is_dir().then_some(temp)
 }
 
+/// A setup that refuses the store's elevated token, run with the user's
+/// standard rights instead.
+///
+/// Spotify's setup inherited the store's token and stopped with "Please install
+/// Spotify using a normal account instead of an Administrator account", leaving
+/// the store waiting on a dialog. It installs per user, and the standard token
+/// is the same user's, so HKCU and `%APPDATA%` are the ones the store reads
+/// back. There is no NSIS temp folder and no UAC retry here: both exist for the
+/// elevated run this kind of setup rejects.
+fn run_unelevated_installer(
+    app: &Value,
+    installer_path: &Path,
+    program: &str,
+    args: &[String],
+    target_argument: Option<&str>,
+    family: InstallerFamily,
+    flags: &Arc<DownloadFlags>,
+) -> Result<(), String> {
+    let mut arguments = quote_arguments(args);
+    if let Some(argument) = target_argument {
+        arguments = format!("{arguments} {argument}").trim().to_string();
+    }
+    let outcome = crate::process::run_unelevated_and_wait(
+        Path::new(program),
+        &arguments,
+        installer_path.parent(),
+        installer_runs_hidden(app, installer_path),
+        &flags.cancel,
+    )
+    .map_err(|error| {
+        format!("No se pudo iniciar el instalador sin permisos de administrador: {error}")
+    })?;
+    match outcome {
+        crate::process::UnelevatedExit::Cancelled(termination) => Err(format!(
+            "{INSTALL_CANCELLED_PREFIX}La instalación fue cancelada desde WinSlimCenter{}",
+            termination
+                .err()
+                .map(|error| format!("; Windows informó: {error}"))
+                .unwrap_or_default()
+        )),
+        crate::process::UnelevatedExit::Finished(exit_code) => {
+            crate::logger::info(
+                "installer",
+                format!(
+                    "Instalador sin elevación finalizado: ruta={}, código={exit_code:?}, tecnología={family:?}",
+                    installer_path.display()
+                ),
+            );
+            interpret_installer_exit(app, family, exit_code)
+        }
+    }
+}
+
 fn run_installer_in_background(
     app: &Value,
     installer_path: &Path,
@@ -1573,6 +1634,18 @@ fn run_installer_in_background(
                 .unwrap_or_default()
         ),
     );
+
+    if installer_runs_unelevated(app) {
+        return run_unelevated_installer(
+            app,
+            installer_path,
+            &program,
+            &args,
+            target_argument.as_deref(),
+            family,
+            flags,
+        );
+    }
 
     let mut command = std::process::Command::new(&program);
     // Only hide the background window for silent / MSI / non-interactive installers.
@@ -5214,6 +5287,24 @@ mod tests {
         let setup = Path::new("SCSKiller-Setup.exe");
         assert!(should_run_as_installer(app, "exe"));
         assert_eq!(app_installer_args(app, setup), vec!["--silent"]);
+        assert!(installer_runs_hidden(app, setup));
+    }
+
+    #[test]
+    fn spotify_setup_runs_without_the_store_elevation() {
+        // SpotifySetup.exe refuses an elevated token ("Please install Spotify
+        // using a normal account instead of an Administrator account"; WinGet:
+        // `elevationProhibited`), and the store always runs elevated.
+        let catalog = crate::store::load_catalog(Path::new("/definitely/does/not/exist/apps.json"));
+        let app = catalog
+            .iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some("spotify"))
+            .expect("Spotify debe estar en el catálogo");
+        assert!(installer_runs_unelevated(app));
+        assert!(!installer_runs_unelevated(&json!({ "id": "otra" })));
+        // Silent and without opening Spotify at the end, as WinGet runs it.
+        let setup = Path::new("SpotifySetup.exe");
+        assert_eq!(app_installer_args(app, setup), vec!["/silent", "/skip-app-launch"]);
         assert!(installer_runs_hidden(app, setup));
     }
 
