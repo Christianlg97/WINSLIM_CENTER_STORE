@@ -4567,6 +4567,42 @@ textarea {
   white-space: nowrap;
 }
 
+/* Lo que está abierto antes de actualizar: una casilla por aplicación para
+   cerrarla. Reutiliza las opciones de elección; la lista se desplaza sola si
+   son muchas, como el repaso de la cola. */
+.running-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(34vh, 290px);
+  padding: 2px 4px 2px 0;
+  overflow-y: auto;
+}
+
+.running-review-item {
+  align-items: center;
+}
+
+.running-review-item input {
+  margin-top: 0;
+}
+
+/* Lo que se queda abierto pierde peso: no es lo que va a pasar con la tanda. */
+.running-review-item .card-avatar {
+  transition:
+    opacity var(--motion-fast) var(--ease-fade),
+    filter var(--motion-fast) var(--ease-fade);
+}
+
+.running-review-item:not(:has(input:checked)) .card-avatar {
+  opacity: 0.55;
+  filter: grayscale(0.6);
+}
+
+.running-review-item .choice-option-body small {
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 760px) {
   .queue-dock-stack,
   .queue-dock-copy small {

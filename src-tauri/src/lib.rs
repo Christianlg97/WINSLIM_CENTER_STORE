@@ -693,25 +693,7 @@ fn running_folder_of(install_path: &str, install_location: Option<&str>) -> Opti
 #[tauri::command]
 async fn running_blocker(app: AppHandle, app_id: String) -> Result<Option<RunningApp>, String> {
     let state = app.state::<AppState>();
-    let Some(status) = state
-        .statuses
-        .lock()
-        .get(&app_id)
-        .filter(|status| status.installed)
-        .cloned()
-    else {
-        return Ok(None);
-    };
-    let name = state
-        .catalog
-        .lock()
-        .iter()
-        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(app_id.as_str()))
-        .and_then(|entry| entry.get("name").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| app_id.clone());
-    let packaged = msix::is_packaged(&status.install_path);
-    let Some(folder) = running_folder_of(&status.install_path, status.install_location.as_deref())
-    else {
+    let Some((name, packaged, folder)) = catalog_running_target(&state, &app_id) else {
         return Ok(None);
     };
     let processes = async_runtime::spawn_blocking(move || process::processes_running_at(&folder))
@@ -731,6 +713,42 @@ async fn running_blocker(app: AppHandle, app_id: String) -> Result<Option<Runnin
     }))
 }
 
+/// What `running_blocker` needs of an installed catalog application: the name
+/// to show, whether Windows packaged it and the folder its processes run from.
+/// `None` when it is not installed or its folder is too broad to sweep.
+fn catalog_running_target(state: &AppState, app_id: &str) -> Option<(String, bool, PathBuf)> {
+    let status = state
+        .statuses
+        .lock()
+        .get(app_id)
+        .filter(|status| status.installed)
+        .cloned()?;
+    let name = state
+        .catalog
+        .lock()
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(app_id))
+        .and_then(|entry| entry.get("name").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| app_id.to_string());
+    let packaged = msix::is_packaged(&status.install_path);
+    let folder = running_folder_of(&status.install_path, status.install_location.as_deref())?;
+    Some((name, packaged, folder))
+}
+
+/// The name and package folder of an application from the Microsoft Store.
+fn msstore_running_target(app: &msstore::InstalledApp) -> Option<(String, PathBuf)> {
+    let folder = PathBuf::from(&app.install_location);
+    if !msix::is_package_folder(&folder) {
+        return None;
+    }
+    let name = if app.display_name.trim().is_empty() {
+        app.name.clone()
+    } else {
+        app.display_name.clone()
+    };
+    Some((name, folder))
+}
+
 /// The same question for an application that came from the Microsoft Store,
 /// which the catalog knows nothing about: it is addressed by package family
 /// and its folder is the one Windows registered for the package.
@@ -738,15 +756,7 @@ async fn running_blocker(app: AppHandle, app_id: String) -> Result<Option<Runnin
 async fn msstore_running_blocker(family: String) -> Result<Option<RunningApp>, String> {
     let found = async_runtime::spawn_blocking(move || {
         let app = msstore::installed_by_family(&family)?;
-        let folder = PathBuf::from(&app.install_location);
-        if !msix::is_package_folder(&folder) {
-            return None;
-        }
-        let name = if app.display_name.trim().is_empty() {
-            app.name.clone()
-        } else {
-            app.display_name.clone()
-        };
+        let (name, folder) = msstore_running_target(&app)?;
         Some((name, process::processes_running_at(&folder)))
     })
     .await
@@ -759,6 +769,86 @@ async fn msstore_running_blocker(family: String) -> Result<Option<RunningApp>, S
             packaged: true,
         })
     }))
+}
+
+/// One open application of a batch, named by what the caller asked about: its
+/// catalog id or, for the Microsoft Store, its package family.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunningTarget {
+    pub target: String,
+    #[serde(flatten)]
+    pub app: RunningApp,
+}
+
+/// `running_blocker` and `msstore_running_blocker` for a whole batch of
+/// updates, answered together before the batch starts.
+///
+/// The batch used to close whatever was open on its own, warned about only in
+/// the confirmation text; now the user is shown what is open and decides. The
+/// process list and the Store inventory are read once for every application,
+/// since one PowerShell each kept the question waiting for seconds. Only the
+/// applications that are running come back.
+#[tauri::command]
+async fn running_blockers(
+    app: AppHandle,
+    app_ids: Vec<String>,
+    families: Vec<String>,
+) -> Result<Vec<RunningTarget>, String> {
+    let state = app.state::<AppState>();
+    let mut targets: Vec<(String, String, bool, PathBuf)> = app_ids
+        .iter()
+        .filter_map(|app_id| {
+            catalog_running_target(&state, app_id)
+                .map(|(name, packaged, folder)| (app_id.clone(), name, packaged, folder))
+        })
+        .collect();
+    let running = async_runtime::spawn_blocking(move || {
+        if !families.is_empty() {
+            let installed = msstore::installed_apps();
+            for family in families {
+                let Some((name, folder)) = installed
+                    .iter()
+                    .find(|app| app.family.eq_ignore_ascii_case(&family))
+                    .and_then(msstore_running_target)
+                else {
+                    continue;
+                };
+                targets.push((family, name, true, folder));
+            }
+        }
+        let folders: Vec<PathBuf> = targets.iter().map(|target| target.3.clone()).collect();
+        let counts = process::processes_running_in(&folders);
+        targets
+            .into_iter()
+            .zip(counts)
+            .filter(|(_, processes)| *processes > 0)
+            .map(|((target, name, packaged, _), processes)| RunningTarget {
+                target,
+                app: RunningApp {
+                    name,
+                    processes,
+                    packaged,
+                },
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|error| format!("No se pudo comprobar qué aplicaciones están abiertas: {error}"))?;
+
+    if !running.is_empty() {
+        logger::info(
+            "running-blocker",
+            format!(
+                "Abiertas antes de actualizar: {}",
+                running
+                    .iter()
+                    .map(|found| format!("{} ({})", found.app.name, found.app.processes))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
+    Ok(running)
 }
 
 /// Closes a packaged application so Windows will act on its package now rather
@@ -4779,6 +4869,7 @@ pub fn run() {
             uninstall_app,
             running_blocker,
             msstore_running_blocker,
+            running_blockers,
             launch_app,
             launch_app_elevated,
             install_app,

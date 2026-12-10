@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -545,17 +545,47 @@ pub fn stop_application_at(_folder: &Path) -> StoppedApplication {
 /// Asked before an operation rather than during it: a packaged application that
 /// is open turns an update into something Windows will only finish later, and
 /// the user deserves to be told that before the download starts, not after.
-#[cfg(windows)]
 pub fn processes_running_at(folder: &Path) -> usize {
-    let folder_text = folder.to_string_lossy().trim_end_matches('\\').to_string();
-    if folder_text.len() < 4 {
-        return 0;
+    processes_running_in(&[folder.to_path_buf()])
+        .first()
+        .copied()
+        .unwrap_or(0)
+}
+
+/// `processes_running_at` for several folders, reading the process list once.
+///
+/// An update of everything asks about every application in it, and a
+/// PowerShell per application kept the confirmation waiting for seconds. The
+/// counts come back in the order of `folders`; a folder too short to be an
+/// installation, or a PowerShell that does not answer, counts as nothing
+/// running, exactly as the single question always did.
+#[cfg(windows)]
+pub fn processes_running_in(folders: &[PathBuf]) -> Vec<usize> {
+    let mut counts = vec![0; folders.len()];
+    // The comparison stays inside PowerShell, as it always did: only digits
+    // travel back, so no console code page can mangle a path on the way.
+    let prefixes: Vec<(usize, String)> = folders
+        .iter()
+        .enumerate()
+        .filter_map(|(index, folder)| {
+            let text = folder.to_string_lossy().trim_end_matches('\\').to_string();
+            (text.len() >= 4).then(|| (index, text.replace('\'', "''")))
+        })
+        .collect();
+    if prefixes.is_empty() {
+        return counts;
     }
-    let quoted = folder_text.replace('\'', "''");
+    // The prefix is compared against the folder plus its separator, so that
+    // `…\Epic Games` cannot match `…\Epic Games Extra`.
+    let list = prefixes
+        .iter()
+        .map(|(_, quoted)| format!("('{quoted}' + '\\')"))
+        .collect::<Vec<_>>()
+        .join(",");
     let script = format!(
         r#"$ErrorActionPreference='SilentlyContinue';
-$prefix = '{quoted}' + '\';
-@(Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }}).Count;"#
+$paths = @(Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath }} | ForEach-Object {{ $_.ExecutablePath }});
+foreach ($prefix in @({list})) {{ [Console]::Out.WriteLine(@($paths | Where-Object {{ $_.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }}).Count) }};"#
     );
     let Ok(output) = hidden_output(
         "powershell.exe",
@@ -569,19 +599,25 @@ $prefix = '{quoted}' + '\';
             script.as_str(),
         ],
     ) else {
-        return 0;
+        return counts;
     };
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
+    let answers: Vec<usize> = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .last()
-        .and_then(|line| line.trim().parse().ok())
-        .unwrap_or(0)
+        .filter_map(|line| line.trim().parse().ok())
+        .collect();
+    // One answer per folder or none at all: a partial answer cannot be matched
+    // back to its folders with any confidence.
+    if answers.len() == prefixes.len() {
+        for ((index, _), count) in prefixes.iter().zip(answers) {
+            counts[*index] = count;
+        }
+    }
+    counts
 }
 
 #[cfg(not(windows))]
-pub fn processes_running_at(_folder: &Path) -> usize {
-    0
+pub fn processes_running_in(folders: &[PathBuf]) -> Vec<usize> {
+    vec![0; folders.len()]
 }
 
 /// Closes what runs out of a folder, asking before insisting.
@@ -959,6 +995,50 @@ mod tests {
             "el desinstalador registrado no llegó a ejecutarse"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn processes_are_counted_per_folder_in_a_single_look() {
+        let root = std::env::temp_dir().join(format!(
+            "winslimcenter-running-test-{}",
+            std::process::id()
+        ));
+        // An apostrophe and an accent: the folder travels inside a quoted
+        // PowerShell string, and a user profile is where these turn up. The
+        // process runs in the longer name, so the shorter one, which begins
+        // the same, must not be credited with it.
+        let folder = root.join("carpeta d'Ána");
+        let lookalike = root.join("carpeta d'Ána gemela");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&lookalike).unwrap();
+        let program = lookalike.join("abierta.exe");
+        std::fs::copy(r"C:\Windows\System32\cmd.exe", &program).unwrap();
+        let mut running = Command::new(&program)
+            .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let counts = processes_running_in(&[
+            PathBuf::from(r"C:\"),
+            folder.clone(),
+            lookalike.clone(),
+            root.join("no existe"),
+        ]);
+        let single = processes_running_at(&lookalike);
+        let _ = running.kill();
+        let _ = running.wait();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(counts.len(), 4);
+        assert_eq!(counts[0], 0, "una raíz de disco nunca se barre");
+        assert_eq!(counts[1], 0, "una carpeta con el mismo comienzo no es la misma");
+        assert_eq!(counts[2], 1, "no se vio el proceso que corre en la carpeta");
+        assert_eq!(counts[3], 0);
+        assert_eq!(single, 1, "la pregunta suelta debe contar lo mismo");
+        assert!(processes_running_in(&[]).is_empty());
     }
 }
 

@@ -380,6 +380,50 @@
     "featured": false
   },
   {
+    "id": "riot_client",
+    "name": "Riot Client",
+    "description": "El launcher oficial de Riot Games: instala, actualiza y abre League of Legends, Teamfight Tactics, VALORANT y Legends of Runeterra con una sola cuenta.",
+    "version": "latest",
+    "author": "Riot Games",
+    "category": "Plataformas de juegos",
+    "section": "Juegos",
+    "featured": false,
+    "source_type": "wget",
+    "download_url": "https://lol.secure.dyn.riotcdn.net/channels/public/x/installer/current/live.euw.exe",
+    "icon_url": "assets/catalog/riot_client.svg",
+    "accent_color": "#eb0029",
+    "launch_executable": "RiotClientServices.exe",
+    "known_launch_paths": [
+      "C:\\Riot Games\\Riot Client\\RiotClientServices.exe"
+    ],
+    "detect_names": [
+      "Riot Client"
+    ],
+    "variants": {
+      "label": "Primer juego",
+      "hint": "Riot no publica el launcher por separado: su instalador oficial añade el Riot Client y descarga el juego que elijas. Los demás se instalan después desde el propio cliente.",
+      "default": "league_of_legends",
+      "options": [
+        {
+          "id": "league_of_legends",
+          "name": "League of Legends y TFT",
+          "description": "Instalador oficial de League of Legends (servidor EU West; la región se cambia en el cliente).",
+          "overrides": {
+            "download_url": "https://lol.secure.dyn.riotcdn.net/channels/public/x/installer/current/live.euw.exe"
+          }
+        },
+        {
+          "id": "valorant",
+          "name": "VALORANT",
+          "description": "Instalador oficial de VALORANT. Incluye Riot Vanguard, el antitrampas que exige el juego.",
+          "overrides": {
+            "download_url": "https://valorant.secure.dyn.riotcdn.net/channels/public/x/installer/current/live.live.eu.exe"
+          }
+        }
+      ]
+    }
+  },
+  {
     "id": "amazon_games",
     "name": "Amazon Games",
     "description": "Juegos Prime gratis cada mes + New World, Lost Ark, Blue Protocol y MMOs exclusivos.",
@@ -1563,6 +1607,31 @@
     ],
     "detect_exclude_names": [
       "LM Studio"
+    ]
+  },
+  {
+    "id": "comfy_desktop",
+    "name": "Comfy Desktop",
+    "description": "La aplicación oficial de ComfyUI: genera imágenes, vídeo y audio con modelos de IA en tu equipo mediante flujos de nodos, con Python y ComfyUI-Manager listos desde el primer arranque.",
+    "version": "latest",
+    "author": "Comfy Org",
+    "category": "Desarrollo con IA",
+    "section": "IA",
+    "featured": true,
+    "source_type": "winget",
+    "winget_id": "Comfy.ComfyUI-Desktop",
+    "winget_source": "winget",
+    "installer_args": [
+      "/S"
+    ],
+    "icon_url": "assets/catalog/comfy_desktop.png",
+    "icon_background": "#211927",
+    "icon_padding": 0,
+    "accent_color": "#f2ff59",
+    "launch_executable": "Comfy Desktop.exe",
+    "detect_names": [
+      "Comfy Desktop",
+      "ComfyUI"
     ]
   },
   {

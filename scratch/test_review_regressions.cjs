@@ -930,6 +930,117 @@ function catalogDescriptionsAreLocalized() {
   assert.match(source, /localizedCatalogDescription\(app\)/);
 }
 
+// Updating several apps never closes one without asking: what is open is shown
+// first, checked to close, and only what stays checked is closed.
+async function runningUpdatesAsk() {
+  let confirmation;
+  let blockers = [];
+  const calls = [];
+  const inputs = [];
+  const confirmButton = { textContent: '', disabled: false };
+  const ctx = vm.createContext({
+    Map, Set, Date, String,
+    invoke: async (name, args) => { calls.push([name, args]); return blockers; },
+    clientLog() {}, setStatus() {}, showUpdateSummaryStatus() {}, setTransientStatus() {},
+    versionLabel: (value, fallback) => value || fallback,
+    showConfirmModal: options => { confirmation = options; },
+    pickAccent: () => '#000', avatarBackground: () => '#000', renderAvatar: () => '',
+    escapeHtml: value => String(value),
+    document: { getElementById: id => (id === 'modal' ? { querySelectorAll: () => inputs } : confirmButton) },
+  });
+  vm.runInContext('const RUNNING_PROBE_FRESH_MS = 10000;', ctx);
+  load(ctx, ['runningUpdateBlockers', 'startRunningProbe', 'confirmRunningUpdates',
+    'showRunningUpdatesModal', 'runningNote', 'runningReviewHtml']);
+  const items = () => [
+    { key: 'open', kind: 'catalog', appId: 'open', name: 'Open', app: {} },
+    { key: 'idle', kind: 'catalog', appId: 'idle', name: 'Idle', app: {} },
+    { key: 'msstore:PKG', kind: 'msstore', productId: 'PKG', family: 'Fam_x', name: 'Pkg', app: {} },
+  ];
+  const plain = value => JSON.parse(JSON.stringify(value));
+  const checkbox = key => ({
+    dataset: { runningClose: key }, checked: true, handlers: [],
+    addEventListener(type, handler) { if (type === 'change') this.handlers.push(handler); },
+    closest: () => null,
+    toggle() { this.checked = !this.checked; this.handlers.forEach(handler => handler()); },
+  });
+  const ask = async (batch, boxes) => {
+    let started = null;
+    confirmation = undefined;
+    inputs.length = 0;
+    inputs.push(...boxes);
+    await ctx.confirmRunningUpdates(batch, ctx.startRunningProbe(batch), (chosen, left) => {
+      // Plain copies: arrays made inside the vm carry another realm's prototype.
+      started = plain({ chosen: chosen.map(item => [item.key, item.closeRunning]), left });
+    });
+    return () => started;
+  };
+
+  // Nothing open: one question for the whole batch, no dialog, nothing closed.
+  let started = await ask(items(), []);
+  assert.deepEqual(plain(calls[0]), ['running_blockers', { appIds: ['open', 'idle'], families: ['Fam_x'] }]);
+  assert.equal(confirmation, undefined);
+  assert.deepEqual(started().chosen, [['open', false], ['idle', false], ['msstore:PKG', false]]);
+
+  // Something open: nothing starts until the user answers, and all of it is
+  // offered for closing.
+  blockers = [
+    { target: 'open', name: 'Open', processes: 2, packaged: false },
+    { target: 'Fam_x', name: 'Pkg', processes: 1, packaged: true },
+  ];
+  started = await ask(items(), [checkbox('open'), checkbox('msstore:PKG')]);
+  assert.equal(started(), null, 'the batch waits for the answer');
+  assert.match(confirmation.title, /^2 aplicaciones están en ejecución$/);
+  assert.match(confirmation.details, /2 procesos en marcha/);
+  assert.match(confirmation.details, /1 proceso en marcha/);
+  assert.equal(confirmation.cancelText, 'Más tarde');
+  assert.equal(confirmButton.textContent, 'Cerrar y actualizar');
+  await confirmation.onConfirm();
+  assert.deepEqual(started().chosen, [['open', true], ['idle', false], ['msstore:PKG', true]]);
+  assert.deepEqual(started().left, []);
+
+  // Unchecked: an ordinary app stays open and out of the batch; a packaged one
+  // still updates, without being closed, because Windows applies it later.
+  started = await ask(items(), [checkbox('open'), checkbox('msstore:PKG')]);
+  inputs.forEach(input => input.toggle());
+  assert.equal(confirmButton.textContent, 'Continuar sin cerrar');
+  assert.equal(confirmButton.disabled, false);
+  await confirmation.onConfirm();
+  assert.deepEqual(started().chosen, [['idle', false], ['msstore:PKG', false]]);
+  assert.deepEqual(started().left, ['open']);
+
+  // "Más tarde" starts nothing.
+  started = await ask(items(), [checkbox('open'), checkbox('msstore:PKG')]);
+  confirmation.onCancel();
+  assert.equal(started(), null);
+
+  // A single open app is named, and leaving it open with nothing else to do
+  // leaves nothing to confirm.
+  blockers = [{ target: 'open', name: 'Open', processes: 1, packaged: false }];
+  started = await ask([items()[0]], [checkbox('open')]);
+  assert.equal(confirmation.title, 'Open está en ejecución');
+  assert.equal(confirmButton.textContent, 'Cerrar Open y actualizar');
+  inputs[0].toggle();
+  assert.equal(confirmButton.disabled, true);
+  inputs[0].toggle();
+  assert.equal(confirmButton.disabled, false);
+
+  // An answer older than the freshness window is asked again on confirming.
+  const before = calls.length;
+  const batch = items();
+  const probe = ctx.startRunningProbe(batch);
+  await probe.promise;
+  probe.settledAt = 1;
+  blockers = [];
+  let restarted = null;
+  await ctx.confirmRunningUpdates(batch, probe, chosen => { restarted = chosen; });
+  assert.equal(calls.length, before + 2, 'stale answers are refreshed');
+  assert.equal(restarted.length, 3);
+
+  // A backend that cannot answer never blocks the batch.
+  ctx.invoke = async () => { throw new Error('sin PowerShell'); };
+  assert.deepEqual(plain(await ctx.runningUpdateBlockers(items())), []);
+}
+
 (async () => {
   await startupConnectionGate();
   await sessionOfflineScreen();
@@ -957,10 +1068,11 @@ function catalogDescriptionsAreLocalized() {
   await queuedInstall();
   queueEligibility();
   updateSelectionEligibility();
+  await runningUpdatesAsk();
   updateCardMeta();
   await startupVerification();
   await sharedReadRequests();
   indexedCatalogCards();
   catalogDescriptionsAreLocalized();
-  console.log('Review regressions: cancellation, portable choices, repository restore, self-update errors and waits, install queue, update selection, update card badges, start-up verification, Microsoft Store scan reuse, status bar update count, shared reads, indexed cards, localized catalog descriptions, web-app browser choice, visible counters and version labels passed.');
+  console.log('Review regressions: cancellation, portable choices, repository restore, self-update errors and waits, install queue, update selection, open apps asked before updating, update card badges, start-up verification, Microsoft Store scan reuse, status bar update count, shared reads, indexed cards, localized catalog descriptions, web-app browser choice, visible counters and version labels passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

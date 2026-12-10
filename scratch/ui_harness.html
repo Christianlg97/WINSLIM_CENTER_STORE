@@ -262,6 +262,27 @@
                   msStoreTestParams.has("running-packaged"),
               };
             }
+            // La misma pregunta para una tanda («Actualizar todo» o la cola de
+            // «Actualizaciones»): con ?running=N todas sus aplicaciones están
+            // abiertas, para ver el diálogo con la lista marcable.
+            if (command === "running_blockers") {
+              const processes = Number(msStoreTestParams.get("running") || 0);
+              if (!processes) return [];
+              return [
+                ...(args.appIds || []).map((appId) => ({
+                  target: appId,
+                  name: appId,
+                  processes,
+                  packaged: msStoreTestParams.has("running-packaged"),
+                })),
+                ...(args.families || []).map((family) => ({
+                  target: family,
+                  name: msStoreInstalled.find((app) => app.family === family)?.display_name || family,
+                  processes,
+                  packaged: true,
+                })),
+              ];
+            }
             // Como el backend: cuatro descargas a la vez y las demás esperando
             // turno en el orden en que se pidieron. Así una cola de varias
             // aplicaciones se ve avanzar igual que en la tienda de verdad.

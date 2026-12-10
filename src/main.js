@@ -106,8 +106,8 @@ const MSSTORE_ARCHS = [
 ];
 
 const FEATURED_ORDER = [
-  "winslim_terminal", "winslim_usb_creator", "powertoys", "vscode", "brave", "seven_zip",
-  "vlc", "obs_studio", "rustdesk", "steam", "discord",
+  "winslim_terminal", "winslim_usb_creator", "powertoys", "vscode", "comfy_desktop", "brave",
+  "seven_zip", "vlc", "obs_studio", "rustdesk", "steam", "discord",
 ];
 
 const FEATURED_RANK = new Map(FEATURED_ORDER.map((id, index) => [id, index]));
@@ -5481,6 +5481,8 @@ async function updateEverything() {
   }
 
   if (!(await loadPortableUpdateInfo(items))) return;
+  // Se pregunta ya, mientras se lee el diálogo: al confirmar suele estar resuelto.
+  const runningProbe = startRunningProbe(items);
   const portables = items.filter((item) => item.portableInfo);
   const fromStore = items.filter((item) => item.kind === "catalog").length;
   const fromMsStore = items.length - fromStore;
@@ -5495,17 +5497,198 @@ async function updateEverything() {
       `Se actualizarán a la vez ${origins.join(" y ")}. Se empieza por el catálogo de ` +
       `WinSlimCenter y después va la Microsoft Store; las descargas corren en paralelo y ` +
       `las instalaciones se aplican una detrás de otra.\n\n` +
-      `Las aplicaciones que estén abiertas se cerrarán para poder aplicar su actualización: ` +
-      `guarda antes lo que tengas sin guardar.` + (portables.length
+      RUNNING_UPDATES_NOTICE + (portables.length
         ? `\n\nPortables: ${portables.map((item) => item.name).join(", ")}.` + portableDataMessage(portables[0].portableInfo) : ""),
     choices: portables.length ? portableDataChoices(portables[0].portableInfo) : null,
     confirmText: "Actualizar todo",
     confirmVariant: "primary",
-    onConfirm: (picked) => {
+    onConfirm: async (picked) => {
       for (const item of portables) item.portableData = picked;
-      return startBulkUpdate(items);
+      await confirmRunningUpdates(items, runningProbe, (batch) => startBulkUpdate(batch));
     },
   });
+}
+
+/// Lo que dicen los dos diálogos de actualización múltiple sobre lo que está
+/// abierto: ya no se cierra nada sin preguntar.
+const RUNNING_UPDATES_NOTICE =
+  "Si alguna está abierta, la tienda te preguntará antes de cerrarla.";
+
+/// Pasado este tiempo, lo que se averiguó al abrir el diálogo puede haber
+/// cambiado —el usuario abre o cierra programas mientras lo lee—, así que al
+/// confirmar se vuelve a mirar.
+const RUNNING_PROBE_FRESH_MS = 10_000;
+
+/**
+ * Qué aplicaciones de una tanda de actualizaciones están abiertas ahora mismo,
+ * como `[{ item, blocker }]` en el orden de la tanda.
+ *
+ * Una sola consulta para todas: el backend lee la lista de procesos una vez.
+ * Nunca falla: si Windows no contesta se sigue como si no hubiera nada abierto,
+ * y nada se cierra sin que el usuario lo haya aceptado.
+ */
+async function runningUpdateBlockers(items) {
+  const appIds = items.filter((item) => item.kind === "catalog").map((item) => item.appId);
+  const families = items
+    .filter((item) => item.kind === "msstore" && item.family)
+    .map((item) => item.family);
+  try {
+    const found = (await invoke("running_blockers", { appIds, families })) || [];
+    const byTarget = new Map(found.map((blocker) => [blocker.target, blocker]));
+    return items
+      .map((item) => ({
+        item,
+        blocker: byTarget.get(item.kind === "catalog" ? item.appId : item.family),
+      }))
+      .filter((entry) => entry.blocker);
+  } catch (error) {
+    void clientLog("warn", "running-blockers", String(error?.stack || error));
+    return [];
+  }
+}
+
+/// Lanza la consulta y apunta cuándo contestó, para saber si sigue valiendo.
+function startRunningProbe(items) {
+  const probe = { settledAt: 0 };
+  probe.promise = runningUpdateBlockers(items).then((running) => {
+    probe.settledAt = Date.now();
+    return running;
+  });
+  return probe;
+}
+
+/**
+ * El paso entre confirmar una actualización múltiple y empezarla.
+ *
+ * Si alguna aplicación está abierta se pregunta qué hacer con ella; si no, la
+ * tanda empieza tal cual. `proceed` recibe la tanda definitiva, cada elemento
+ * con su `closeRunning`, y no se llama si el usuario lo deja para más tarde.
+ * El segundo argumento son las claves que se quedan fuera por seguir abiertas.
+ */
+async function confirmRunningUpdates(items, probe, proceed) {
+  const stale = probe.settledAt && Date.now() - probe.settledAt > RUNNING_PROBE_FRESH_MS;
+  const waiting = stale || !probe.settledAt;
+  if (waiting) setStatus("Comprobando si hay aplicaciones abiertas…", "var(--accent)");
+  const running = await (stale ? runningUpdateBlockers(items) : probe.promise);
+  if (waiting) showUpdateSummaryStatus();
+  for (const item of items) item.closeRunning = false;
+  if (!running.length) {
+    await proceed(items, []);
+    return;
+  }
+  showRunningUpdatesModal(items, running, proceed);
+}
+
+/**
+ * Las aplicaciones de la tanda que están abiertas, una por fila y marcadas para
+ * cerrarlas: es lo que hace falta para actualizarlas, pero cada una se puede
+ * desmarcar. Lo desmarcado se queda abierto y fuera de la tanda, salvo lo
+ * empaquetado, porque Windows sí sabe guardar esa actualización y aplicarla
+ * cuando se cierre (el «Instalar igualmente» de la actualización suelta).
+ */
+function showRunningUpdatesModal(items, running, proceed) {
+  const closing = new Set(running.map(({ item }) => item.key));
+  const runningByKey = new Map(running.map((entry) => [entry.item.key, entry]));
+  const single = running.length === 1 ? running[0].item : null;
+  // Lo que se actualizaría con la elección de ahora mismo.
+  const batch = () =>
+    items.filter((item) => {
+      const entry = runningByKey.get(item.key);
+      return !entry || closing.has(item.key) || entry.blocker.packaged;
+    });
+  const confirmLabel = () =>
+    !closing.size
+      ? "Continuar sin cerrar"
+      : single
+        ? `Cerrar ${single.name} y actualizar`
+        : "Cerrar y actualizar";
+
+  showConfirmModal({
+    title: single ? `${single.name} está en ejecución` : `${running.length} aplicaciones están en ejecución`,
+    app: single?.app || null,
+    subtitle: single
+      ? `${versionLabel(single.from, "versión desconocida")} → ${versionLabel(single.to, "la más reciente")}`
+      : "",
+    message: single
+      ? "Para aplicar su actualización hay que cerrarla. Guarda antes lo que tengas sin guardar: " +
+        "la tienda le pide que se cierre y, si no lo hace en unos segundos, la detiene. " +
+        "Si la desmarcas, se queda abierta."
+      : "Para aplicar su actualización hay que cerrarlas. Guarda antes lo que tengas sin guardar: " +
+        "la tienda les pide que se cierren y, si no lo hacen en unos segundos, las detiene. " +
+        "Desmarca las que prefieras dejar abiertas.",
+    details: runningReviewHtml(running),
+    confirmText: confirmLabel(),
+    confirmVariant: "primary",
+    cancelText: "Más tarde",
+    onCancel: () => {
+      setTransientStatus(
+        "Actualización pospuesta: no se ha cerrado ninguna aplicación.",
+        "var(--text-medium)",
+        6000,
+      );
+    },
+    onConfirm: async () => {
+      const chosen = batch();
+      for (const item of chosen) item.closeRunning = closing.has(item.key);
+      const left = items.filter((item) => !chosen.includes(item)).map((item) => item.key);
+      if (!chosen.length) return;
+      await proceed(chosen, left);
+    },
+  });
+
+  const modal = document.getElementById("modal");
+  const confirm = document.getElementById("modal-btn-confirm");
+  const sync = () => {
+    confirm.textContent = confirmLabel();
+    // Todo desmarcado y nada más en la tanda: no queda nada que actualizar.
+    confirm.disabled = !batch().length;
+  };
+  for (const input of modal.querySelectorAll("input[data-running-close]")) {
+    input.addEventListener("change", () => {
+      const key = input.dataset.runningClose;
+      if (input.checked) closing.add(key);
+      else closing.delete(key);
+      const note = input.closest(".running-review-item")?.querySelector('[data-role="running-note"]');
+      const entry = runningByKey.get(key);
+      if (note && entry) note.textContent = runningNote(entry.blocker, input.checked);
+      sync();
+    });
+  }
+  sync();
+}
+
+/// Qué le va a pasar a una aplicación abierta según esté marcada o no.
+function runningNote(blocker, close) {
+  if (close) return "Se cerrará para actualizarla";
+  return blocker.packaged
+    ? "Sigue abierta: Windows la actualizará al cerrarla"
+    : "Sigue abierta: no se actualiza esta vez";
+}
+
+/// La lista de lo abierto, con una casilla por aplicación para cerrarla.
+function runningReviewHtml(running) {
+  return `
+    <fieldset class="choice-group running-review">
+      <legend>Cerrar para actualizar</legend>
+      <div class="running-review-list">
+        ${running
+          .map(({ item, blocker }, index) => {
+            const accent = pickAccent(item.app, index);
+            const processes =
+              blocker.processes === 1 ? "1 proceso en marcha" : `${blocker.processes} procesos en marcha`;
+            return `
+        <label class="choice-option running-review-item">
+          <input type="checkbox" data-running-close="${escapeHtml(item.key)}" checked>
+          <span class="card-avatar queue-review-avatar" style="background:${avatarBackground(item.app, accent)}">${renderAvatar(item.app, (item.name || "?")[0].toUpperCase(), index < 8)}</span>
+          <span class="choice-option-body">
+            <strong><bdi>${escapeHtml(item.name)}</bdi></strong>
+            <small><span>${escapeHtml(processes)}</span> · <span data-role="running-note">${escapeHtml(runningNote(blocker, true))}</span></small>
+          </span>
+        </label>`;
+          })
+          .join("")}
+      </div>
+    </fieldset>`;
 }
 
 /// Las portables de la tanda dicen antes qué datos tienen, para preguntar una
@@ -5542,6 +5725,7 @@ async function updateSelected() {
     return;
   }
   if (!(await loadPortableUpdateInfo(items))) return;
+  const runningProbe = startRunningProbe(items);
   const portables = items.filter((item) => item.portableInfo);
   const count = items.length;
 
@@ -5551,8 +5735,7 @@ async function updateSelected() {
     message:
       "Se actualizarán en este orden. Las descargas corren en paralelo y las instalaciones " +
       "se aplican una detrás de otra.\n\n" +
-      "Las aplicaciones que estén abiertas se cerrarán para poder aplicar su actualización: " +
-      "guarda antes lo que tengas sin guardar." +
+      RUNNING_UPDATES_NOTICE +
       (portables.length
         ? `\n\nPortables: ${portables.map((item) => item.name).join(", ")}.` +
           portableDataMessage(portables[0].portableInfo)
@@ -5561,13 +5744,17 @@ async function updateSelected() {
     choices: portables.length ? portableDataChoices(portables[0].portableInfo) : null,
     confirmText: `Actualizar (${count})`,
     confirmVariant: "primary",
-    onConfirm: (picked) => {
+    onConfirm: async (picked) => {
       for (const item of portables) item.portableData = picked;
-      // Como en la cola de instalación: lo elegido pasa a ser la tanda.
-      state.updateSelection.clear();
-      const started = startBulkUpdate(items);
-      refreshSelectionUi();
-      return started;
+      await confirmRunningUpdates(items, runningProbe, (batch, left) => {
+        // Como en la cola de instalación: lo elegido pasa a ser la tanda. Lo
+        // que se quedó abierto sigue elegido para cuando se cierre.
+        state.updateSelection.clear();
+        for (const key of left) state.updateSelection.add(key);
+        const started = startBulkUpdate(batch);
+        refreshSelectionUi();
+        return started;
+      });
     },
   });
 }
@@ -5635,8 +5822,10 @@ async function startBulkUpdate(items, mode = "update") {
           // la misma, nunca cambiar de programa por el camino.
           variant: state.settings?.variants?.[item.appId] || item.app.variants?.default || null,
           portableData: item.portableData || null,
-          // Lo que aún no está instalado no puede estar abierto.
-          closeRunning: !installing,
+          // Solo se cierra lo que el usuario aceptó cerrar al empezar
+          // (`confirmRunningUpdates`); lo que aún no está instalado no puede
+          // estar abierto.
+          closeRunning: !installing && !!item.closeRunning,
         });
       } else {
         state.msstore.installing[item.productId] = "update";
@@ -5648,7 +5837,7 @@ async function startBulkUpdate(items, mode = "update") {
           ring: state.msstore.ring,
           arch: state.msstore.arch,
           family: item.family,
-          closeRunning: true,
+          closeRunning: !!item.closeRunning,
         });
       }
       item.dispatched = true;
