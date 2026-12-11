@@ -398,30 +398,7 @@
     ],
     "detect_names": [
       "Riot Client"
-    ],
-    "variants": {
-      "label": "Primer juego",
-      "hint": "Riot no publica el launcher por separado: su instalador oficial añade el Riot Client y descarga el juego que elijas. Los demás se instalan después desde el propio cliente.",
-      "default": "league_of_legends",
-      "options": [
-        {
-          "id": "league_of_legends",
-          "name": "League of Legends y TFT",
-          "description": "Instalador oficial de League of Legends (servidor EU West; la región se cambia en el cliente).",
-          "overrides": {
-            "download_url": "https://lol.secure.dyn.riotcdn.net/channels/public/x/installer/current/live.euw.exe"
-          }
-        },
-        {
-          "id": "valorant",
-          "name": "VALORANT",
-          "description": "Instalador oficial de VALORANT. Incluye Riot Vanguard, el antitrampas que exige el juego.",
-          "overrides": {
-            "download_url": "https://valorant.secure.dyn.riotcdn.net/channels/public/x/installer/current/live.live.eu.exe"
-          }
-        }
-      ]
-    }
+    ]
   },
   {
     "id": "amazon_games",
@@ -576,6 +553,38 @@
     ],
     "icon_url": "assets/catalog/spotify.svg",
     "featured": false
+  },
+  {
+    "id": "stremio",
+    "name": "Stremio",
+    "description": "Centro multimedia que reúne películas, series, canales y TV en directo en una sola app, ampliable con complementos y sincronizado entre tus dispositivos.",
+    "version": "latest",
+    "author": "Smart Code",
+    "category": "Streaming",
+    "section": "Multimedia",
+    "featured": false,
+    "source_type": "wget",
+    "download_page": "https://www.stremio.com/downloads",
+    "download_link_pattern": "https://dl.strem.io/stremio-shell-ng/v*/StremioSetup-v*_x64.exe",
+    "download_url": "https://dl.strem.io/stremio-shell-ng/v5.0.24/StremioSetup-v5.0.24_x64.exe",
+    "version_from_download_link": true,
+    "installer_args": [
+      "/VERYSILENT",
+      "/SUPPRESSMSGBOXES",
+      "/NORESTART",
+      "/SP-",
+      "/MERGETASKS=!runapp"
+    ],
+    "detect_names": [
+      "Stremio"
+    ],
+    "launch_executable": "stremio-shell-ng.exe",
+    "known_launch_paths": [
+      "%LOCALAPPDATA%\\Programs\\Stremio\\stremio-shell-ng.exe"
+    ],
+    "icon_url": "assets/catalog/stremio.png",
+    "accent_color": "#7b5bf5",
+    "web_url": "https://www.stremio.com/"
   },
   {
     "id": "vlc",
