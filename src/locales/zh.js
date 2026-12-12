@@ -829,6 +829,7 @@ export default {
   "El editor de código potencado por IA diseñado para escribir, editar y depurar software velozmente.": "由 AI 强化的代码编辑器，旨在快速编写、编辑和调试软件。",
   "El agente de IA de LM Studio pensado para modelos abiertos: programa, investiga y trabaja con documentos usando modelos locales de tu equipo o abiertos en la nube.": "LM Studio 的 AI 代理，针对开源模型：使用本地或云端开放模型进行编程、研究和文档处理。",
   "La aplicación oficial de ComfyUI: genera imágenes, vídeo y audio con modelos de IA en tu equipo mediante flujos de nodos, con Python y ComfyUI-Manager listos desde el primer arranque.": "ComfyUI 官方应用：通过节点工作流，使用本机上的 AI 模型生成图像、视频和音频，首次启动即备好 Python 与 ComfyUI-Manager。",
+  "Ejecuta modelos de IA en tu propio equipo: chatea, programa y trabaja con imágenes sin cuenta, con una API compatible con OpenAI y Anthropic en localhost y el motor adecuado para tu tarjeta gráfica.": "在本机运行 AI 模型：无需账户即可聊天、编程和处理图像，在 localhost 上提供兼容 OpenAI 与 Anthropic 的 API，并使用适合你显卡的引擎。",
   "Asistente inteligente de Moonshot AI con ventana de contexto ultra amplia para análisis de datos y código.": "Moonshot AI 智能助手，拥有超大上下文窗口，用于数据和代码分析。",
   "Aplicación oficial de OpenAI para Windows: chat, búsqueda, análisis de archivos y modo de voz desde el escritorio.": "OpenAI 官方 Windows 应用：聊天、搜索、文件分析及桌面语音模式。",
   "Asistente de DeepSeek en su propia ventana, con el navegador predeterminado. No hay aplicación de escritorio oficial.": "DeepSeek 的助手在自己的窗口中，与默认浏览器一起使用。没有官方的桌面应用程序。",

@@ -1649,6 +1649,36 @@
     ]
   },
   {
+    "id": "strata",
+    "name": "Strata",
+    "description": "Ejecuta modelos de IA en tu propio equipo: chatea, programa y trabaja con imágenes sin cuenta, con una API compatible con OpenAI y Anthropic en localhost y el motor adecuado para tu tarjeta gráfica.",
+    "version": "latest",
+    "author": "Niko1221",
+    "category": "Desarrollo con IA",
+    "section": "IA",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "Niko1221.Strata",
+    "winget_source": "winget",
+    "installer_args": [
+      "/S"
+    ],
+    "uninstall_args": [
+      "/S"
+    ],
+    "icon_url": "assets/catalog/strata.svg",
+    "icon_background": "#161a1d",
+    "icon_padding": 0,
+    "accent_color": "#34d399",
+    "launch_executable": "strata-desktop.exe",
+    "detect_names": [
+      "Strata"
+    ],
+    "detect_exclude_names": [
+      "Strata Manager"
+    ]
+  },
+  {
     "id": "kimi",
     "name": "Kimi AI",
     "description": "Asistente inteligente de Moonshot AI con ventana de contexto ultra amplia para análisis de datos y código.",
