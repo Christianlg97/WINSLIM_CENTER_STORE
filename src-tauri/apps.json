@@ -427,6 +427,7 @@
     "source_type": "github_release",
     "github_repo": "brave/brave-browser",
     "asset_pattern": "BraveBrowserStandaloneSilentSetup*.exe",
+    "registered_version_prefix": 1,
     "winget_id": "Brave.Brave",
     "detect_names": [
       "Brave"
@@ -1289,6 +1290,70 @@
     "console_tags": [
       "Wii U"
     ],
+    "featured": false
+  },
+  {
+    "id": "ryujinx",
+    "name": "Ryujinx",
+    "description": "Emulador de Nintendo Switch para Windows basado en el proyecto Ryujinx y mantenido por Ryubing.",
+    "version": "latest",
+    "author": "Ryubing Team",
+    "category": "Emuladores",
+    "section": "Emuladores",
+    "console_tags": [
+      "Nintendo Switch"
+    ],
+    "source_type": "wget",
+    "download_page": "https://git.ryujinx.app/api/v1/repos/projects/Ryubing/releases/latest",
+    "download_link_pattern": "https://git.ryujinx.app/projects/Ryubing/releases/download/*/ryujinx-*-win_x64.zip",
+    "download_url": "https://git.ryujinx.app/projects/Ryubing/releases/download/1.4.0/ryujinx-1.4.0-win_x64.zip",
+    "version_from_download_link": true,
+    "portable": true,
+    "launch_executable": "Ryujinx.exe",
+    "detect_names": [
+      "Ryubing"
+    ],
+    "icon_url": "assets/catalog/ryujinx.png",
+    "accent_color": "#3494e5",
+    "featured": false
+  },
+  {
+    "id": "eden",
+    "name": "Eden",
+    "description": "Emulador de Nintendo Switch de código abierto para Windows.",
+    "version": "latest",
+    "author": "Eden Team",
+    "category": "Emuladores",
+    "section": "Emuladores",
+    "console_tags": [
+      "Nintendo Switch"
+    ],
+    "source_type": "wget",
+    "download_page": "https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest",
+    "download_link_pattern": "https://stable.eden-emu.dev/v*/Eden-Windows-v*-amd64-clang-pgo.zip",
+    "download_url": "https://stable.eden-emu.dev/v0.2.1/Eden-Windows-v0.2.1-amd64-clang-pgo.zip",
+    "version_from_download_link": true,
+    "portable": true,
+    "launch_executable": "eden.exe",
+    "icon_url": "assets/catalog/eden.png",
+    "accent_color": "#a855f7",
+    "featured": false
+  },
+  {
+    "id": "citron",
+    "name": "Citron",
+    "description": "Emulador de Nintendo Switch para Windows con motor gráfico Vulkan.",
+    "version": "latest",
+    "author": "Citron Team",
+    "category": "Emuladores",
+    "section": "Emuladores",
+    "console_tags": [
+      "Nintendo Switch"
+    ],
+    "source_type": "web",
+    "web_url": "https://citronemu.net/",
+    "icon_url": "assets/catalog/citron.png",
+    "accent_color": "#f59e0b",
     "featured": false
   },
   {

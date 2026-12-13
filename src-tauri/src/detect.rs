@@ -559,6 +559,59 @@ fn without_platform_revision(version: &str) -> String {
     }
 }
 
+/// The numbers of a version, in order: `v2.0.1-beta3` is `[2, 0, 1, 3]`.
+fn version_numbers(version: &str) -> Vec<u64> {
+    version
+        .trim_start_matches('v')
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
+        .collect()
+}
+
+/// A key that orders installed versions the way `is_newer` compares them.
+///
+/// Trailing zeros are dropped so that `4.0` and `4.0.0` tie, which is what
+/// `is_newer` says about them too; a version without numbers ranks lowest.
+fn version_rank(version: &str) -> Vec<u64> {
+    let mut numbers = version_numbers(&without_platform_revision(&version.trim().to_lowercase()));
+    while numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    numbers
+}
+
+/// The version an application calls its own, from the one Windows or WinGet
+/// report for it.
+///
+/// Brave registers `159.1.101.63`: the major version of the Chromium it is
+/// built on, then its own `1.101.63`, which is what its releases (`v1.101.63`)
+/// and its About page call it. Compared as registered, the installed copy was
+/// ahead of every release: the store never offered Brave an update, and an
+/// update asked for some other way stopped at "ya está en la versión más
+/// reciente". `registered_version_prefix` says how many leading numbers to drop.
+/// Only for versions read from those sources, once: applied again it would eat
+/// into the application's own version. Anything that is not plain dotted
+/// numbers, or that would keep fewer than three of them, is left as it is.
+pub fn published_version(entry: &Value, reported: &str) -> String {
+    let prefix = entry
+        .get("registered_version_prefix")
+        .and_then(Value::as_u64)
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0);
+    if prefix == 0 {
+        return reported.to_string();
+    }
+    let parts: Vec<&str> = reported.trim().split('.').collect();
+    let all_numbers = parts
+        .iter()
+        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    if !all_numbers || parts.len().saturating_sub(prefix) < 3 {
+        return reported.to_string();
+    }
+    parts[prefix..].join(".")
+}
+
 /// Compare dotted versions. Returns Some(true) if remote > local.
 pub fn is_newer(remote: &str, local: &str) -> Option<bool> {
     let r = remote.trim();
@@ -575,15 +628,8 @@ pub fn is_newer(remote: &str, local: &str) -> Option<bool> {
         return Some(false);
     }
 
-    let parse = |s: &str| -> Vec<u64> {
-        s.trim_start_matches('v')
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|p| !p.is_empty())
-            .filter_map(|p| p.parse().ok())
-            .collect()
-    };
-    let rv = parse(&rl);
-    let lv = parse(&ll);
+    let rv = version_numbers(&rl);
+    let lv = version_numbers(&ll);
     // A tag with no numbers at all ("nightly", "LTS", "stable") carries no
     // ordering information. Reporting "newer" just because the two strings
     // differ invented updates that never existed, so the answer is "unknown"
@@ -820,6 +866,13 @@ fn is_webview_runtime_of_another_entry(display_name: &str, candidates: &[&str]) 
 /// registry enumeration order made the chosen `UninstallString` depend on
 /// arbitrary key ordering, so the best match wins instead, and among equally
 /// good matches the one that actually carries an uninstall command.
+///
+/// After that, the newest version. A new major release can install beside the
+/// old one instead of over it: Audacity 4 is an MSI named "Audacity 4.0" in
+/// `Program Files\Audacity 4` and leaves the Inno Setup "Audacity 3.7.9" where
+/// it was. Both read as "Audacity" equally well, but this MSI did not register a
+/// `DisplayIcon`, so the old copy won the tie: the store went on reporting
+/// 3.7.9 after a successful update, and offering the same update again.
 pub fn match_system_app(
     catalog_name: &str,
     detect_names: &[String],
@@ -847,6 +900,7 @@ pub fn match_system_app(
             (
                 *quality,
                 i32::from(app.uninstall_string.is_some()),
+                version_rank(&app.version),
                 i32::from(!app.install_location.trim().is_empty()),
                 i32::from(!app.display_icon.trim().is_empty()),
             )
@@ -1198,7 +1252,7 @@ fn statuses_for(
             let ver = if sys.version.is_empty() {
                 catalog_version.to_string()
             } else {
-                sys.version.clone()
+                published_version(entry, &sys.version)
             };
             let update = catalog_update_available(catalog_version, &ver);
             let launchable = is_launchable(entry);
@@ -1326,7 +1380,7 @@ fn statuses_for(
                 id.to_string(),
                 AppStatus {
                     installed: true,
-                    version,
+                    version: published_version(entry, &version),
                     origin: "system".into(),
                     install_path: launch_path.clone(),
                     update_available: false,
@@ -2580,6 +2634,97 @@ mod tests {
         ];
         let chosen = match_system_app("Example App", &[], &[], &system).unwrap();
         assert_eq!(chosen.uninstall_string.as_deref(), Some("unins000.exe"));
+    }
+
+    #[test]
+    fn a_new_major_version_installed_beside_the_old_one_is_the_one_reported() {
+        // Lo que deja actualizar Audacity 3.7.9 (Inno Setup) con el MSI de la
+        // 4.0.2: dos entradas, y la del MSI sin DisplayIcon.
+        let old = SystemApp {
+            version: "3.7.9".into(),
+            install_location: r"C:\Program Files\Audacity\".into(),
+            display_icon: r"C:\Program Files\Audacity\Audacity.exe".into(),
+            ..system_app("Audacity 3.7.9", Some(r#""C:\Program Files\Audacity\unins000.exe" /SILENT"#))
+        };
+        let new = SystemApp {
+            version: "4.0.2.263060742".into(),
+            install_location: r"C:\Program Files\Audacity 4\".into(),
+            ..system_app("Audacity 4.0", Some("MsiExec.exe /X{6CECECEA-CC25-46AF-AACE-DD7EA6FB83D3}"))
+        };
+        for system in [vec![old.clone(), new.clone()], vec![new.clone(), old.clone()]] {
+            let chosen = match_system_app("Audacity", &[], &[], &system).unwrap();
+            assert_eq!(chosen.display_name, "Audacity 4.0");
+
+            let audacity = serde_json::json!({
+                "id": "audacity",
+                "name": "Audacity",
+                "version": "latest",
+                "source_type": "github_release",
+                "github_repo": "audacity/audacity",
+                "winget_id": "Audacity.Audacity",
+            });
+            let statuses = build_statuses(&[audacity], &HashMap::new(), &system, &[], "");
+            let version = &statuses["audacity"].version;
+            assert_eq!(version, "4.0.2.263060742");
+            // La release que se acaba de instalar ya no es una actualización.
+            assert_eq!(is_newer("Audacity-4.0.2", version), Some(false));
+        }
+
+        // La misma versión registrada dos veces sigue desempatando como antes.
+        let plain = SystemApp { version: "1.0".into(), ..system_app("Example App", Some("a.exe")) };
+        let complete = SystemApp {
+            version: "1.0.0".into(),
+            install_location: r"C:\Program Files\Example".into(),
+            ..system_app("Example App", Some("b.exe"))
+        };
+        for system in [vec![plain.clone(), complete.clone()], vec![complete.clone(), plain.clone()]] {
+            let chosen = match_system_app("Example App", &[], &[], &system).unwrap();
+            assert_eq!(chosen.uninstall_string.as_deref(), Some("b.exe"));
+        }
+    }
+
+    #[test]
+    fn brave_is_compared_by_its_own_version_not_the_chromium_one_windows_prepends() {
+        let brave = serde_json::json!({
+            "id": "brave",
+            "name": "Brave Browser",
+            "version": "latest",
+            "source_type": "github_release",
+            "github_repo": "brave/brave-browser",
+            "registered_version_prefix": 1,
+            "winget_id": "Brave.Brave",
+            "detect_names": ["Brave"],
+        });
+        assert_eq!(published_version(&brave, "159.1.101.63"), "1.101.63");
+        // Lo que no es una versión registrada con su prefijo queda igual.
+        for untouched in ["", "latest", "1.2", "1.101.63", "159.1.101-beta", "Unknown"] {
+            assert_eq!(published_version(&brave, untouched), untouched);
+        }
+        let oversized = serde_json::json!({ "registered_version_prefix": u64::MAX });
+        assert_eq!(published_version(&oversized, "159.1.101.63"), "159.1.101.63");
+        // Sin el campo, ninguna ficha cambia.
+        let plain = serde_json::json!({ "id": "x", "name": "X" });
+        assert_eq!(published_version(&plain, "159.1.101.63"), "159.1.101.63");
+
+        // Por el registro (HKCU, setup silencioso por usuario) y por `winget list`.
+        let registry = vec![SystemApp {
+            version: "159.1.101.63".into(),
+            ..system_app("Brave", Some(r#""C:\Users\u\AppData\Local\BraveSoftware\Brave-Browser\Application\159.1.101.63\Installer\setup.exe" --uninstall"#))
+        }];
+        let by_registry = build_statuses(&[brave.clone()], &HashMap::new(), &registry, &[], "");
+        let by_winget = build_statuses(
+            &[brave.clone()],
+            &HashMap::new(),
+            &[],
+            &[],
+            "Brave  Brave.Brave  159.1.101.63  winget",
+        );
+        for statuses in [by_registry, by_winget] {
+            let version = &statuses["brave"].version;
+            assert_eq!(version, "1.101.63");
+            assert_eq!(is_newer("v1.101.63", version), Some(false));
+            assert_eq!(is_newer("v1.102.5", version), Some(true));
+        }
     }
 
     #[test]

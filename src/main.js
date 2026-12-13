@@ -408,7 +408,7 @@ function replaceCatalog(catalog) {
       .flatMap((app) => Array.isArray(app.console_tags) ? app.console_tags : []),
   );
   const preferredOrder = [
-    "PS1", "PS2", "PS3", "PSP", "Xbox", "Xbox 360", "GameCube", "Wii", "Wii U",
+    "PS1", "PS2", "PS3", "PSP", "Xbox", "Xbox 360", "GameCube", "Wii", "Wii U", "Nintendo Switch",
     "Game Boy", "Game Boy Color", "Game Boy Advance", "NES", "SNES", "Nintendo 64", "Sega", "DOS", "Multiplata",
   ];
   derived.consoleNames = [
@@ -1396,7 +1396,7 @@ function sectionHtml(title, apps, { prioritizeIcons = false } = {}) {
  *
  * Solo lo que la tienda instala por sí misma y nada más que eso: del catálogo
  * (un resultado de WinGet o de Chocolatey no tiene tarjeta en él), sin instalar
- * y sin nada en marcha. «Obtener» lleva a una web oficial y un componente llega
+ * y sin nada en marcha. «Obtener» abre la página de la ficha y un componente llega
  * dentro de otra aplicación, así que ninguno de los dos se puede pedir.
  */
 function isQueueable(app) {
@@ -4628,17 +4628,17 @@ async function installApp(id, isUpdate = false, { chooseBrowser = false } = {}) 
   if (app.source_type === "web") {
     showConfirmModal({
       title: `Obtener ${app.name}`,
-      message: `Este producto requiere la web oficial para descargar, comprar, iniciar sesión o elegir la versión compatible. ¿Deseas abrirla ahora?`,
+      message: `Este producto requiere abrir su página web para descargar, comprar, iniciar sesión o elegir la versión compatible. ¿Deseas abrirla ahora?`,
       app,
-      confirmText: "Abrir web oficial",
+      confirmText: "Abrir página web",
       confirmVariant: "primary",
       onConfirm: async () => {
         try {
           await invoke("open_url", { url: app.web_url });
-          setStatus(`Web oficial abierta: ${app.name}`, "var(--accent)");
+          setStatus(`Página web abierta: ${app.name}`, "var(--accent)");
         } catch (error) {
-          setStatus(`No se pudo abrir la web oficial de ${app.name}`, "var(--red)");
-          showAlertModal("Error al abrir la web oficial", String(error));
+          setStatus(`No se pudo abrir la página web de ${app.name}`, "var(--red)");
+          showAlertModal("Error al abrir la página web", String(error));
         }
       },
     });

@@ -3450,6 +3450,44 @@ fn github_release_is_update(tag: &str, installed: &str) -> bool {
     detect::is_newer(tag, installed).unwrap_or(tag != installed)
 }
 
+fn apply_winget_upgrade(
+    entry: &Value,
+    status: &mut AppStatus,
+    upgrade: Option<&installer::WingetUpgrade>,
+) {
+    status.update_available = false;
+    status.latest_version = None;
+    let Some(upgrade) = upgrade else {
+        return;
+    };
+
+    let available = detect::published_version(entry, &upgrade.available);
+    let catalog_version = entry.get("version").and_then(Value::as_str);
+    // WinGet can report an upgrade for an older side-by-side installation.
+    // Audacity's MSI appends a build number to the version WinGet offers.
+    // A catalog version may only be a placeholder, so it cannot prove this.
+    let same_release = status.version == available
+        || status
+            .version
+            .strip_prefix(&available)
+            .and_then(|suffix| suffix.strip_prefix('.'))
+            .is_some_and(|build| !build.is_empty() && build.bytes().all(|byte| byte.is_ascii_digit()));
+    if status.origin == "system"
+        && same_release
+        && catalog_version != Some(status.version.as_str())
+    {
+        return;
+    }
+
+    if !upgrade.installed.is_empty()
+        && (status.version.is_empty() || status.version.eq_ignore_ascii_case("latest"))
+    {
+        status.version = detect::published_version(entry, &upgrade.installed);
+    }
+    status.update_available = true;
+    status.latest_version = Some(available);
+}
+
 async fn check_updates_once(state: &AppState) -> Result<HashMap<String, AppStatus>, String> {
     let started = std::time::Instant::now();
     logger::info("updates", "Comprobando actualizaciones.");
@@ -3666,20 +3704,7 @@ async fn check_updates_once(state: &AppState) -> Result<HashMap<String, AppStatu
             .filter(|value| !value.is_empty());
         if let (Some(upgrades), Some(package_id)) = (winget_upgrades.as_deref(), package_id) {
             let hit = upgrades.iter().find(|upgrade| upgrade.matches(package_id));
-            st.update_available = hit.is_some();
-            match hit {
-                Some(upgrade) => {
-                    // WinGet knows the real installed version even when the
-                    // catalog only carries a placeholder such as "latest".
-                    if !upgrade.installed.is_empty()
-                        && (st.version.is_empty() || st.version.eq_ignore_ascii_case("latest"))
-                    {
-                        st.version = upgrade.installed.clone();
-                    }
-                    st.latest_version = Some(upgrade.available.clone());
-                }
-                None => st.latest_version = None,
-            }
+            apply_winget_upgrade(entry, st, hit);
         }
     }
 
@@ -5081,6 +5106,52 @@ mod tests {
         assert!(!github_release_is_update("latest", "15.0.0.4574"));
         // Tags without numbers are still told apart by spelling.
         assert!(github_release_is_update("nightly", "stable"));
+    }
+
+    #[test]
+    fn winget_does_not_reoffer_a_detected_side_by_side_upgrade() {
+        let audacity = serde_json::json!({ "version": "latest" });
+        let upgrade = installer::WingetUpgrade {
+            id: "Audacity.Audacity".into(),
+            installed: "3.7.9".into(),
+            available: "4.0.2".into(),
+            source: "winget".into(),
+            id_truncated: false,
+        };
+        let mut current = test_status("4.0.2.263060742", true, Some(&upgrade.available));
+        apply_winget_upgrade(&audacity, &mut current, Some(&upgrade));
+        assert!(!current.update_available);
+        assert!(current.latest_version.is_none());
+
+        let mut previous = test_status(&upgrade.installed, false, None);
+        apply_winget_upgrade(&audacity, &mut previous, Some(&upgrade));
+        assert!(previous.update_available);
+        assert_eq!(previous.latest_version.as_deref(), Some(upgrade.available.as_str()));
+
+        let fixed_version = serde_json::json!({ "version": &current.version });
+        apply_winget_upgrade(&fixed_version, &mut current, Some(&upgrade));
+        assert!(current.update_available);
+
+        let mut different_release = test_status("4.0.20", false, None);
+        apply_winget_upgrade(&audacity, &mut different_release, Some(&upgrade));
+        assert!(different_release.update_available);
+    }
+
+    #[test]
+    fn winget_versions_are_normalized_when_used_to_fill_status() {
+        let brave = serde_json::json!({ "version": "latest", "registered_version_prefix": 1 });
+        let upgrade = installer::WingetUpgrade {
+            id: "Brave.Brave".into(),
+            installed: "159.1.101.63".into(),
+            available: "160.1.102.5".into(),
+            source: "winget".into(),
+            id_truncated: false,
+        };
+        let mut status = test_status("latest", false, None);
+        apply_winget_upgrade(&brave, &mut status, Some(&upgrade));
+        assert!(status.update_available);
+        assert_eq!(status.version, "1.101.63");
+        assert_eq!(status.latest_version.as_deref(), Some("1.102.5"));
     }
 
     #[test]
