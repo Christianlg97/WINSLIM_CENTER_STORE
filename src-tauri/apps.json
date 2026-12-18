@@ -151,8 +151,14 @@
     "section": "Juegos",
     "featured": false,
     "source_type": "wget",
-    "download_url": "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncherInstaller.msi",
-    "winget_id": "EpicGames.EpicGamesLauncher",
+    "download_url": "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncherSetup-x86_64.exe",
+    "version_from_redirect_path": "/Builds/EGLv2/",
+    "installer_args": [
+      "--silent",
+      "--skip-autolaunch"
+    ],
+    "installer_unelevated": true,
+    "launch_executable": "EpicGamesLauncher.exe",
     "icon_url": "assets/catalog/epic_games.png",
     "accent_color": "#313131",
     "detect_names": [

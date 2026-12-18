@@ -399,6 +399,12 @@ fn seed_statuses_from_snapshot(
                 pending.insert(id.to_string());
             }
         }
+        // La instantánea anterior puede traer una oferta de WinGet para el
+        // launcher clásico. Conservamos la instalación, pero hasta consultar
+        // el canal del instalador no sabemos si su versión es más reciente.
+        if redirect_version_source(entry).is_some() {
+            apply_redirect_version(current, None);
+        }
     }
     pending
 }
@@ -3488,6 +3494,22 @@ fn apply_winget_upgrade(
     status.latest_version = Some(available);
 }
 
+fn redirect_version_source(entry: &Value) -> Option<(&str, &str)> {
+    let prefix = entry.get("version_from_redirect_path")?.as_str()?.trim();
+    if !matches!(entry.get("source_type")?.as_str()?, "wget" | "direct") {
+        return None;
+    }
+    let url = entry.get("download_url")?.as_str()?.trim();
+    (!url.is_empty() && prefix.starts_with('/') && prefix.ends_with('/')).then_some((url, prefix))
+}
+
+fn apply_redirect_version(status: &mut AppStatus, published: Option<&str>) {
+    status.update_available = published
+        .and_then(|version| detect::is_newer(version, &status.version))
+        .unwrap_or(false);
+    status.latest_version = published.map(str::to_string);
+}
+
 async fn check_updates_once(state: &AppState) -> Result<HashMap<String, AppStatus>, String> {
     let started = std::time::Instant::now();
     logger::info("updates", "Comprobando actualizaciones.");
@@ -3589,35 +3611,52 @@ async fn check_updates_once(state: &AppState) -> Result<HashMap<String, AppStatu
         .buffer_unordered(6)
         .collect::<Vec<(String, Result<String, String>)>>();
 
-    // A download a page publishes (Tor Browser) has no release feed and nothing
-    // WinGet can see: the latest version is the one in the name of the link the
-    // page offers now, the same file an update would download.
-    let link_targets: Vec<(String, String, String)> = catalog
+    // La versión publicada puede ir en el nombre del enlace de una página
+    // (Tor Browser) o en la ruta a la que redirige el instalador (Epic).
+    enum LinkSource {
+        Page { page: String, pattern: String },
+        Redirect { url: String, prefix: String },
+    }
+    let link_targets = catalog
         .iter()
         .filter_map(|entry| {
             let id = entry.get("id").and_then(|v| v.as_str())?;
             if !matches!(
                 entry.get("source_type").and_then(|v| v.as_str()),
                 Some("wget" | "direct")
-            ) || !entry
-                .get("version_from_download_link")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
+            ) || !statuses.get(id).is_some_and(|st| st.installed)
             {
                 return None;
             }
-            if !statuses.get(id).map(|st| st.installed).unwrap_or(false) {
+            let source = if let Some((url, prefix)) = redirect_version_source(entry) {
+                LinkSource::Redirect {
+                    url: url.to_string(),
+                    prefix: prefix.to_string(),
+                }
+            } else if entry.get("version_from_download_link").and_then(Value::as_bool) == Some(true)
+            {
+                LinkSource::Page {
+                    page: entry.get("download_page")?.as_str()?.to_string(),
+                    pattern: entry.get("download_link_pattern")?.as_str()?.to_string(),
+                }
+            } else {
                 return None;
-            }
-            let page = entry.get("download_page").and_then(|v| v.as_str())?;
-            let pattern = entry.get("download_link_pattern").and_then(|v| v.as_str())?;
-            Some((id.to_string(), page.to_string(), pattern.to_string()))
+            };
+            Some((id.to_string(), source))
         })
-        .collect();
+        .collect::<Vec<_>>();
     let link_lookup = futures_util::stream::iter(link_targets)
-        .map(|(id, page, pattern)| async move {
-            let version = match download::link_on_page(&page, &pattern).await {
-                Ok(link) => download::version_in_link(&link),
+        .map(|(id, source)| async move {
+            let result = match source {
+                LinkSource::Page { page, pattern } => download::link_on_page(&page, &pattern)
+                    .await
+                    .map(|link| download::version_in_link(&link)),
+                LinkSource::Redirect { url, prefix } => {
+                    download::version_from_redirect(&url, &prefix).await
+                }
+            };
+            let version = match result {
+                Ok(version) => version,
                 Err(error) => {
                     logger::warn(
                         "updates",
@@ -3676,6 +3715,12 @@ async fn check_updates_once(state: &AppState) -> Result<HashMap<String, AppStatu
         if let Some(tag) = github_results.get(id) {
             st.update_available = github_release_is_update(tag, &st.version);
             st.latest_version = Some(tag.clone());
+            continue;
+        }
+        // WinGet identifica las dos generaciones de Epic con el mismo paquete.
+        // Ni un fallo de red ni una versión desconocida permiten usar la del MSI.
+        if redirect_version_source(entry).is_some() {
+            apply_redirect_version(st, link_versions.get(id).map(String::as_str));
             continue;
         }
         // Same rule as a release tag: with no version on either side there is
@@ -5106,6 +5151,41 @@ mod tests {
         assert!(!github_release_is_update("latest", "15.0.0.4574"));
         // Tags without numbers are still told apart by spelling.
         assert!(github_release_is_update("nightly", "stable"));
+    }
+
+    #[test]
+    fn epic_discards_the_cached_msi_offer_and_only_updates_from_eglv2() {
+        let catalog = store::load_catalog(Path::new("/definitely/does/not/exist/apps.json"));
+        let epic = catalog.iter().find(|app| app["id"] == "epic_games").unwrap();
+        let (url, prefix) = redirect_version_source(epic).unwrap();
+        assert_eq!(epic["source_type"], "wget");
+        assert!(url.ends_with("/EpicGamesLauncherSetup-x86_64.exe"));
+        assert_eq!(prefix, "/Builds/EGLv2/");
+        assert!(epic.get("winget_id").is_none());
+
+        let catalog = std::slice::from_ref(epic);
+        let mut statuses = detect::build_statuses(catalog, &HashMap::new(), &[], &[], "");
+        let snapshot = HashMap::from([(
+            "epic_games".to_string(),
+            test_status("0.137.0", true, Some("1.3.210.0")),
+        )]);
+        seed_statuses_from_snapshot(catalog, &mut statuses, &snapshot);
+        let status = statuses.get_mut("epic_games").unwrap();
+        assert!(status.installed);
+        assert_eq!(status.version, "0.137.0");
+        assert!(!status.update_available);
+        assert_eq!(status.latest_version, None);
+
+        apply_redirect_version(status, Some("0.138.0"));
+        assert!(status.update_available);
+        assert_eq!(status.latest_version.as_deref(), Some("0.138.0"));
+        for published in [Some("0.137.0"), Some("0.136.0"), None] {
+            apply_redirect_version(status, published);
+            assert!(!status.update_available);
+        }
+        status.version = "latest".into();
+        apply_redirect_version(status, Some("0.138.0"));
+        assert!(!status.update_available);
     }
 
     #[test]

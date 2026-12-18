@@ -466,6 +466,23 @@ mod tests {
     }
 
     #[test]
+    fn a_redirect_only_identifies_a_release_in_the_configured_channel() {
+        let prefix = "/Builds/EGLv2/";
+        assert_eq!(
+            version_in_redirect_path("/Builds/EGLv2/0.137.0+gee72a20/Windows/setup.exe", prefix)
+                .as_deref(),
+            Some("0.137.0")
+        );
+        for path in [
+            "/Builds/EGL/1.3.210.0/Windows/setup.msi",
+            "/Builds/EGLv2/latest/Windows/setup-1.3.210.0.exe",
+            "/Builds/EGLv2/0..137/Windows/setup.exe",
+        ] {
+            assert_eq!(version_in_redirect_path(path, prefix), None);
+        }
+    }
+
+    #[test]
     fn completed_tasks_enter_cleanup_window() {
         let mut manager = DownloadManager::new();
         manager.begin("demo", "Demo", None);
@@ -859,6 +876,26 @@ mod tests {
             data.push(byte[0]);
         }
         String::from_utf8_lossy(&data).to_ascii_lowercase()
+    }
+
+    #[tokio::test]
+    async fn a_version_check_follows_the_epic_redirect_without_downloading_the_setup() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/setup.exe", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for response in [
+                "303 See Other\r\nLocation: /Builds/EGLv2/0.137.0%2Bgee72a20/Windows/EpicGamesLauncherSetup.exe?x=1.3.210.0",
+                "200 OK\r\nContent-Length: 215229736",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read_request(&mut stream).starts_with("head "));
+                write!(stream, "HTTP/1.1 {response}\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let version = version_from_redirect(&url, "/Builds/EGLv2/").await.unwrap();
+        assert_eq!(version.as_deref(), Some("0.137.0"));
+        server.join().unwrap();
     }
 
     /// Un servidor local que anuncia el archivo entero, corta la conexión a
@@ -2721,4 +2758,30 @@ pub fn version_in_link(url: &str) -> Option<String> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let name = path.rsplit('/').next().unwrap_or(path);
     dotted_version(name)
+}
+
+/// Epic publica el mismo nombre de archivo en cada versión. Solo la carpeta
+/// inmediatamente posterior a /Builds/EGLv2/ identifica la versión de esa rama.
+fn version_in_redirect_path(path: &str, prefix: &str) -> Option<String> {
+    let (folder, _) = path.strip_prefix(prefix)?.split_once('/')?;
+    // El CDN añade el identificador de compilación con un + (a veces %2B).
+    let folder = folder.replace("%2B", "+").replace("%2b", "+");
+    let version = folder.split('+').next()?;
+    (version.contains('.')
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())))
+    .then(|| version.to_string())
+}
+
+/// HEAD sigue la misma redirección que la descarga sin transferir el instalador.
+pub async fn version_from_redirect(url: &str, prefix: &str) -> Result<Option<String>, String> {
+    let response = http_client()?
+        .head(url)
+        .timeout(HTTP_METADATA_TIMEOUT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| error.without_url().to_string())?;
+    Ok(version_in_redirect_path(response.url().path(), prefix))
 }
