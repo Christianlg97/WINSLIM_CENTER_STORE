@@ -1010,6 +1010,7 @@ export default {
   "Suite de modelado 3D, animación, escultura, edición de vídeo y renderizado libre.": "Modelagem 3D, animação, escultura, edição de vídeo e suíte de renderização gratuita.",
   "Programa de pintura digital, ilustración rasterizada y concept art de código abierto.": "Pintura digital de código aberto, ilustração raster e programa de arte conceitual.",
   "Editor de vídeo profesional, corrección de color y efectos visuales de Blackmagic.": "Editor de vídeo profissional, correção de cores e efeitos visuais da Blackmagic.",
+  "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.": "Editor de vídeo de código aberto para cortar clipes, combinar faixas e adicionar títulos, efeitos e transições.",
   "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "Séries e filmes da Netflix em janela própria, com navegador padrão. É necessária assinatura.",
   "El catálogo de Disney, Pixar, Marvel, Star Wars y National Geographic en su propia ventana. Necesita suscripción.": "O catálogo da Disney, Pixar, Marvel, Star Wars e National Geographic em janela própria. É necessária assinatura.",
   "Series, películas y documentales de HBO Max en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "Séries, filmes e documentários do HBO Max em janela própria, com navegador padrão. É necessária assinatura.",

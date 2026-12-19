@@ -1010,6 +1010,7 @@ export default {
   "Suite de modelado 3D, animación, escultura, edición de vídeo y renderizado libre.": "3डी मॉडलिंग, एनीमेशन, मूर्तिकला, वीडियो संपादन और मुफ्त रेंडरिंग सूट।",
   "Programa de pintura digital, ilustración rasterizada y concept art de código abierto.": "ओपन सोर्स डिजिटल पेंटिंग, रैस्टर चित्रण और अवधारणा कला कार्यक्रम।",
   "Editor de vídeo profesional, corrección de color y efectos visuales de Blackmagic.": "ब्लैकमैजिक से पेशेवर वीडियो संपादक, रंग सुधार और दृश्य प्रभाव।",
+  "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.": "वीडियो क्लिप काटने, ट्रैक मिलाने और शीर्षक, इफ़ेक्ट और ट्रांज़िशन जोड़ने के लिए ओपन सोर्स वीडियो एडिटर।",
   "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "नेटफ्लिक्स श्रृंखला और फिल्में डिफ़ॉल्ट ब्राउज़र के साथ अपनी विंडो में। सदस्यता आवश्यक है.",
   "El catálogo de Disney, Pixar, Marvel, Star Wars y National Geographic en su propia ventana. Necesita suscripción.": "डिज्नी, पिक्सर, मार्वल, स्टार वार्स और नेशनल ज्योग्राफिक की सूची अपनी विंडो में। सदस्यता आवश्यक है.",
   "Series, películas y documentales de HBO Max en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "एचबीओ मैक्स श्रृंखला, फिल्में और वृत्तचित्र डिफ़ॉल्ट ब्राउज़र के साथ अपनी विंडो में। सदस्यता आवश्यक है.",

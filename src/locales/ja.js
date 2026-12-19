@@ -1010,6 +1010,7 @@ export default {
   "Suite de modelado 3D, animación, escultura, edición de vídeo y renderizado libre.": "3D モデリング、アニメーション、彫刻、ビデオ編集、および無料のレンダリング スイート。",
   "Programa de pintura digital, ilustración rasterizada y concept art de código abierto.": "オープンソースのデジタル ペインティング、ラスター イラスト、コンセプト アート プログラム。",
   "Editor de vídeo profesional, corrección de color y efectos visuales de Blackmagic.": "Blackmagic のプロフェッショナルなビデオエディター、色補正、視覚効果。",
+  "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.": "クリップのトリミング、複数トラックの合成、タイトルやエフェクト、トランジションの追加ができるオープンソースの動画編集ソフト。",
   "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "デフォルトのブラウザを使用して、Netflix シリーズと映画を独自のウィンドウで表示します。購読が必要です。",
   "El catálogo de Disney, Pixar, Marvel, Star Wars y National Geographic en su propia ventana. Necesita suscripción.": "ディズニー、ピクサー、マーベル、スター・ウォーズ、ナショナル ジオグラフィックのカタログが専用ウィンドウに表示されます。購読が必要です。",
   "Series, películas y documentales de HBO Max en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "HBO Max シリーズ、映画、ドキュメンタリーをデフォルトのブラウザーを使用して独自のウィンドウで表示します。購読が必要です。",

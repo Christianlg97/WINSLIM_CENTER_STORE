@@ -1010,6 +1010,7 @@ export default {
   "Suite de modelado 3D, animación, escultura, edición de vídeo y renderizado libre.": "Пакет для 3D-моделювання, анімації, скульптури, відеомонтажу та вільного рендерингу.",
   "Programa de pintura digital, ilustración rasterizada y concept art de código abierto.": "Програма для цифрового живопису, растрової ілюстрації та концепт-арту з відкритим кодом.",
   "Editor de vídeo profesional, corrección de color y efectos visuales de Blackmagic.": "Професійний відеоредактор, корекція кольору та візуальні ефекти від Blackmagic.",
+  "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.": "Відеоредактор із відкритим кодом для обрізання кліпів, поєднання доріжок і додавання титрів, ефектів і переходів.",
   "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "Серіали та фільми Netflix у власному вікні, за замовчуванням у браузері. Потрібна підписка.",
   "El catálogo de Disney, Pixar, Marvel, Star Wars y National Geographic en su propia ventana. Necesita suscripción.": "Каталог Disney, Pixar, Marvel, Star Wars та National Geographic у власному вікні. Потрібна підписка.",
   "Series, películas y documentales de HBO Max en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "Серіали, фільми та документальні фільми HBO Max у власному вікні, за замовчуванням у браузері. Потрібна підписка.",

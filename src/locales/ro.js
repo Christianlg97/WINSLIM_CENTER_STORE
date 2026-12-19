@@ -1010,6 +1010,7 @@ export default {
   "Suite de modelado 3D, animación, escultura, edición de vídeo y renderizado libre.": "Suită de modelare 3D, animație, sculptură, editare video și randare liberă.",
   "Programa de pintura digital, ilustración rasterizada y concept art de código abierto.": "Program de pictură digitală, ilustrație rasterizată și concept art open source.",
   "Editor de vídeo profesional, corrección de color y efectos visuales de Blackmagic.": "Editor video profesional, corecție a culorii și efecte vizuale de la Blackmagic.",
+  "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.": "Editor video cu sursă deschisă pentru decuparea clipurilor, combinarea pistelor și adăugarea de titluri, efecte și tranziții.",
   "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "Seriale și filme Netflix într-o fereastră proprie, cu browserul implicit. Necesită abonament.",
   "El catálogo de Disney, Pixar, Marvel, Star Wars y National Geographic en su propia ventana. Necesita suscripción.": "Catalogul Disney, Pixar, Marvel, Star Wars și National Geographic într-o fereastră proprie. Necesită abonament.",
   "Series, películas y documentales de HBO Max en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "Seriale, filme și documentare HBO Max într-o fereastră proprie, cu browserul implicit. Necesită abonament.",

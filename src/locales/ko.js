@@ -1010,6 +1010,7 @@ export default {
   "Suite de modelado 3D, animación, escultura, edición de vídeo y renderizado libre.": "3D 모델링, 애니메이션, 조각, 비디오 편집 및 무료 렌더링 제품군입니다.",
   "Programa de pintura digital, ilustración rasterizada y concept art de código abierto.": "오픈 소스 디지털 페인팅, 래스터 일러스트레이션 및 컨셉 아트 프로그램입니다.",
   "Editor de vídeo profesional, corrección de color y efectos visuales de Blackmagic.": "Blackmagic의 전문 비디오 편집기, 색 보정 및 시각 효과.",
+  "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.": "클립을 자르고 여러 트랙을 합치며 제목, 효과, 전환을 추가할 수 있는 오픈 소스 동영상 편집기입니다.",
   "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "기본 브라우저를 사용하여 Netflix 시리즈와 영화를 자체 창에 표시합니다. 구독이 필요합니다.",
   "El catálogo de Disney, Pixar, Marvel, Star Wars y National Geographic en su propia ventana. Necesita suscripción.": "Disney, Pixar, Marvel, Star Wars 및 National Geographic의 카탈로그가 자체 창에 표시됩니다. 구독이 필요합니다.",
   "Series, películas y documentales de HBO Max en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "HBO Max 시리즈, 영화, 다큐멘터리를 기본 브라우저로 자체 창에서 볼 수 있습니다. 구독이 필요합니다.",

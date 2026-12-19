@@ -1010,6 +1010,7 @@ export default {
   "Suite de modelado 3D, animación, escultura, edición de vídeo y renderizado libre.": "免费的 3D 建模、动画、雕刻、视频编辑和渲染套件。",
   "Programa de pintura digital, ilustración rasterizada y concept art de código abierto.": "开源数字绘画、光栅插画和概念艺术程序。",
   "Editor de vídeo profesional, corrección de color y efectos visuales de Blackmagic.": "Blackmagic 的专业视频编辑器，具备色彩校正和视觉特效功能。",
+  "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.": "开源视频编辑器，可用于修剪片段、合并轨道以及添加标题、特效和转场。",
   "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "Netflix的系列剧和电影在自己的窗口中，用默认浏览器。需要订阅。",
   "El catálogo de Disney, Pixar, Marvel, Star Wars y National Geographic en su propia ventana. Necesita suscripción.": "Disney、Pixar、Marvel、星球大战和国家地理的目录在自己的窗口中。需要订阅。",
   "Series, películas y documentales de HBO Max en su propia ventana, con el navegador predeterminado. Necesita suscripción.": "HBO Max的系列剧、电影和纪录片在自己的窗口中，用默认浏览器。需要订阅。",

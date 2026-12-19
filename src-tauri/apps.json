@@ -5299,6 +5299,35 @@
     ]
   },
   {
+    "id": "openshot",
+    "name": "OpenShot Video Editor",
+    "description": "Editor de vídeo de código abierto para recortar clips, combinar pistas y añadir títulos, efectos y transiciones.",
+    "version": "latest",
+    "author": "OpenShot Studios, LLC",
+    "category": "Vídeo",
+    "section": "Multimedia",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "OpenShot.OpenShot",
+    "winget_source": "winget",
+    "installer_args": [
+      "/VERYSILENT",
+      "/SUPPRESSMSGBOXES",
+      "/NORESTART",
+      "/SP-"
+    ],
+    "detect_names": [
+      "OpenShot Video Editor"
+    ],
+    "launch_executable": "openshot-qt.exe",
+    "known_launch_paths": [
+      "%ProgramFiles%\\OpenShot Video Editor\\openshot-qt.exe"
+    ],
+    "icon_url": "assets/catalog/openshot.png",
+    "icon_background": "#000000",
+    "accent_color": "#3075ba"
+  },
+  {
     "id": "netflix",
     "name": "Netflix",
     "description": "Series y películas de Netflix en su propia ventana, con el navegador predeterminado. Necesita suscripción.",
