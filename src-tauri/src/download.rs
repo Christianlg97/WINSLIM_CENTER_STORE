@@ -437,6 +437,32 @@ mod tests {
         assert_eq!(links_in(html), vec!["https://example.com/setup.exe"]);
     }
 
+    #[test]
+    fn wiztree_uses_the_published_setup_for_installation_and_updates() {
+        let catalog = crate::store::load_catalog(Path::new("/definitely/does/not/exist/apps.json"));
+        let app = catalog.iter().find(|app| app["id"] == "wiztree").unwrap();
+        assert_eq!(app["source_type"], "wget");
+        assert_eq!(app["version_from_download_link"], true);
+        let page = url::Url::parse(app["download_page"].as_str().unwrap()).unwrap();
+        let pattern = app["download_link_pattern"].as_str().unwrap();
+        let html = r#"<a href="files/wiztree_4_35_portable.zip">Portable</a>
+            <a href="files/wiztree_4_35_setup.exe">Installer</a>"#;
+        let link = page_download_link(&page, html, pattern).unwrap();
+        assert_eq!(
+            link,
+            "https://diskanalyzer.com/files/wiztree_4_35_setup.exe"
+        );
+        let version = version_in_link(&link).unwrap();
+        assert_eq!(version, "4.35");
+        assert_eq!(crate::detect::is_newer(&version, "4.34"), Some(true));
+        assert_eq!(crate::detect::is_newer(&version, "4.35.0"), Some(false));
+        assert_eq!(crate::detect::is_newer(&version, "4.36"), Some(false));
+        assert_eq!(version_in_link("wiztree_4_beta_setup.exe"), None);
+        assert_eq!(version_in_link("setup-x86_64.exe"), None);
+        let foreign = r#"<a href="//example.org/files/wiztree_9_99_setup.exe">Otro</a>"#;
+        assert!(page_download_link(&page, foreign, "https://*/files/*.exe").is_none());
+    }
+
     /// El JSON con el que la web de Tor anuncia su descarga para Windows: la
     /// firma `.asc` va al lado y no puede pasar por el instalador.
     const TOR_DOWNLOAD_JSON: &str = concat!(
@@ -2712,6 +2738,24 @@ fn links_in(html: &str) -> Vec<String> {
     links
 }
 
+fn page_download_link(page: &url::Url, body: &str, pattern: &str) -> Option<String> {
+    let matcher = WildMatch::new(&pattern.to_ascii_lowercase());
+    let matches = |link: &str| matcher.matches(&link.to_ascii_lowercase());
+    if let Some(link) = links_in(body).into_iter().find(|link| matches(link)) {
+        return Some(link);
+    }
+
+    // WizTree publica href="files/...". Solo se resuelven enlaces del mismo
+    // origen y el patrón de la ficha se sigue aplicando a la URL completa.
+    body.split("href=").skip(1).find_map(|attr| {
+        let attr = attr.trim_start();
+        let quote = attr.chars().next().filter(|&c| matches!(c, '"' | '\''))?;
+        let (href, _) = attr[1..].split_once(quote)?;
+        let url = page.join(href.trim()).ok()?;
+        (url.origin() == page.origin() && matches(url.as_str())).then(|| url.to_string())
+    })
+}
+
 /// La descarga que una página anuncia ahora mismo.
 ///
 /// Hay sitios que no publican una dirección fija: la de Cheat Engine sirve el
@@ -2735,15 +2779,13 @@ pub async fn link_on_page(page_url: &str, pattern: &str) -> Result<String, Strin
     if !response.status().is_success() {
         return Err(format!("{page_url} respondió {}", response.status()));
     }
+    let page = response.url().clone();
     let body = response
         .text()
         .await
         .map_err(|error| format!("{page_url} llegó ilegible: {error}"))?;
 
-    let matcher = WildMatch::new(&pattern.to_ascii_lowercase());
-    links_in(&body)
-        .into_iter()
-        .find(|link| matcher.matches(&link.to_ascii_lowercase()))
+    page_download_link(&page, &body, pattern)
         .ok_or_else(|| format!("{page_url} ya no publica ningún enlace como «{pattern}»"))
 }
 
@@ -2757,6 +2799,14 @@ pub async fn link_on_page(page_url: &str, pattern: &str) -> Result<String, Strin
 pub fn version_in_link(url: &str) -> Option<String> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let name = path.rsplit('/').next().unwrap_or(path);
+    // Solo WizTree usa guiones bajos para la versión. En otros archivos
+    // forman parte de la arquitectura, por ejemplo x86_64.
+    if let Some(version) = name
+        .strip_prefix("wiztree_")
+        .and_then(|rest| rest.strip_suffix("_setup.exe"))
+    {
+        return numeric_version(&version.replace('_', "."));
+    }
     dotted_version(name)
 }
 
@@ -2766,7 +2816,10 @@ fn version_in_redirect_path(path: &str, prefix: &str) -> Option<String> {
     let (folder, _) = path.strip_prefix(prefix)?.split_once('/')?;
     // El CDN añade el identificador de compilación con un + (a veces %2B).
     let folder = folder.replace("%2B", "+").replace("%2b", "+");
-    let version = folder.split('+').next()?;
+    numeric_version(folder.split('+').next()?)
+}
+
+fn numeric_version(version: &str) -> Option<String> {
     (version.contains('.')
         && version
             .split('.')

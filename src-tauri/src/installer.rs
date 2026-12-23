@@ -319,6 +319,55 @@ fn decode_installer_log(bytes: &[u8]) -> String {
     }
 }
 
+fn drive_setup_log(temp: &Path, pid: u32, started: std::time::SystemTime) -> Option<String> {
+    // Drive names its logs GoogleDFSSetup_<timestamp>_<pid>.log. A log left
+    // by a different invocation (including a reused PID) must never decide.
+    let suffix = format!("_{pid}.log");
+    fs::read_dir(temp).ok()?.flatten().find_map(|file| {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let stamp = name
+            .strip_prefix("GoogleDFSSetup_")?
+            .strip_suffix(&suffix)?;
+        if stamp.len() != 12 || !stamp.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.modified().ok()? < started || meta.len() > 1024 * 1024 {
+            return None;
+        }
+        Some(decode_installer_log(&fs::read(file.path()).ok()?))
+    })
+}
+
+/// GoogleDriveSetup initializes its dialog result to 1603. Closing the first
+/// screen leaves it there, but a failed install can return the very same code.
+/// Only a complete run that never entered Install or reported a failure counts.
+fn drive_setup_failure(log: &str) -> String {
+    // Error 1 is Drive's internal INSTALL_CANCELLED_BY_USER, not an exit code.
+    let failed = log.lines().any(|line| {
+        line.contains("Error ")
+            && line.ends_with(" recorded")
+            && !line.ends_with("Error 1 recorded")
+    });
+    if log.contains("Setup started.")
+        && log.contains("Installation error; exit code: 1603")
+        && !failed
+        && !log.contains("Gathering status")
+        && !log.contains("Installing. first_install:")
+        && !log.contains("Error during ui install:")
+        && !log.contains("Unable to create Install thread")
+        && !log.contains("Error waiting for thread:")
+        && !log.contains("Setup failed.")
+    {
+        format!(
+            "{INSTALL_CANCELLED_PREFIX}Cancelaste la instalación de Google Drive en el asistente."
+        )
+    } else {
+        "El instalador de Google Drive no pudo completar la instalación (código 1603).".into()
+    }
+}
+
 /// The lines of a Windows Installer log that say what went wrong.
 ///
 /// A verbose MSI log runs to tens of thousands of lines of bookkeeping. What
@@ -1675,6 +1724,7 @@ fn run_installer_in_background(
     if let Some(parent) = installer_path.parent() {
         command.current_dir(parent);
     }
+    let started = std::time::SystemTime::now();
     let mut child = match command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1765,6 +1815,20 @@ fn run_installer_in_background(
             installer_path.display()
         ),
     );
+
+    // Retrying this interactive wizard with UAC would reopen the very window
+    // the user just closed. A missing or inconclusive log remains a failure.
+    if exit_code == Some(1603) && app["id"] == "google_drive" && ext == "exe" && args.is_empty() {
+        let log = drive_setup_log(&std::env::temp_dir(), pid, started);
+        let error = drive_setup_failure(log.as_deref().unwrap_or_default());
+        if is_install_cancelled(&error) {
+            crate::logger::info(
+                "installer",
+                format!("Se cerró el asistente de Google Drive antes de instalar, pid={pid}"),
+            );
+        }
+        return Err(error);
+    }
 
     // Windows Installer does not refuse to start when it lacks the rights to
     // install for the whole machine: it starts, works for a few seconds and
@@ -5555,6 +5619,50 @@ mod tests {
             interpret_installer_exit(&app, InstallerFamily::Unknown, Some(2)).unwrap_err();
         assert!(!is_install_cancelled(&unknown));
         assert!(!is_install_interrupted(&unknown));
+    }
+
+    #[test]
+    fn drive_closed_before_install_is_cancelled_but_a_failed_install_is_not() {
+        let run = |events: &str| {
+            drive_setup_failure(&format!(
+                "I setup.cc(797): Setup started.\r\n{events}\r\nE setup.cc(867): Installation error; exit code: 1603\r\n"
+            ))
+        };
+        for events in ["", "I err.cc(64): Error 1 recorded"] {
+            let error = run(events);
+            assert!(is_install_cancelled(&error));
+            assert!(display_install_error(&error).contains("Google Drive"));
+        }
+        for events in [
+            "Gathering status",
+            "Installing. first_install: true",
+            "E err.cc(64): Error 11 recorded",
+            "Unable to create Install thread: 5",
+            "Error during ui install: 1603",
+            "Setup failed.  Attempting to rollback.",
+        ] {
+            assert!(!is_install_cancelled(&run(events)), "{events}");
+        }
+        for partial in ["", "Setup started.", "Installation error; exit code: 1603"] {
+            assert!(!is_install_cancelled(&drive_setup_failure(partial)));
+        }
+    }
+
+    #[test]
+    fn drive_only_uses_the_log_of_the_current_setup() {
+        let dir = std::env::temp_dir().join(format!("winslim-drive-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("GoogleDFSSetup_261209190551_34272.log");
+        fs::write(&log, "Setup started.").unwrap();
+        let modified = fs::metadata(&log).unwrap().modified().unwrap();
+        assert_eq!(
+            drive_setup_log(&dir, 34272, modified).as_deref(),
+            Some("Setup started.")
+        );
+        assert!(drive_setup_log(&dir, 4272, modified).is_none());
+        let later = modified + std::time::Duration::from_secs(60);
+        assert!(drive_setup_log(&dir, 34272, later).is_none());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

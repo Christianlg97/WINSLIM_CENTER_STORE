@@ -5147,9 +5147,18 @@
     "category": "Discos y almacenamiento",
     "section": "Utilidades",
     "featured": false,
-    "source_type": "winget",
+    "source_type": "wget",
+    "download_page": "https://diskanalyzer.com/download",
+    "download_link_pattern": "https://diskanalyzer.com/files/wiztree_*_setup.exe",
+    "version_from_download_link": true,
+    "installer_args": [
+      "/VERYSILENT",
+      "/SUPPRESSMSGBOXES",
+      "/NORESTART",
+      "/SP-"
+    ],
     "winget_id": "AntibodySoftware.WizTree",
-    "winget_source": "winget",
+    "launch_executable": "WizTree64.exe",
     "icon_url": "assets/catalog/wiztree.ico",
     "detect_names": [
       "WizTree"
