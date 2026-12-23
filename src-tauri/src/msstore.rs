@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const MARKET: &str = "US";
@@ -879,16 +880,26 @@ pub fn annotate_installed(products: &mut [StoreProduct]) {
     annotate_installed_with(products, &installed_apps());
 }
 
+fn index_by_family(installed: &[InstalledApp]) -> HashMap<String, &InstalledApp> {
+    let mut index = HashMap::with_capacity(installed.len());
+    for app in installed {
+        // Si Windows devuelve dos variantes, conservar la primera como en find.
+        index.entry(app.family.to_ascii_lowercase()).or_insert(app);
+    }
+    index
+}
+
 fn annotate_installed_with(products: &mut [StoreProduct], installed: &[InstalledApp]) {
     if installed.is_empty() {
         return;
     }
+    let index = index_by_family(installed);
     for product in products.iter_mut() {
-        let Some(app) = product.package_families.iter().find_map(|family| {
-            installed
-                .iter()
-                .find(|app| app.family.eq_ignore_ascii_case(family))
-        }) else {
+        let Some(app) = product
+            .package_families
+            .iter()
+            .find_map(|family| index.get(&family.to_ascii_lowercase()))
+        else {
             continue;
         };
         product.installed = true;
@@ -2409,7 +2420,8 @@ struct AppxPackageRow {
 }
 
 const INSTALLED_TTL: Duration = Duration::from_secs(30);
-static INSTALLED_CACHE: Mutex<Option<(Instant, Vec<InstalledApp>)>> = Mutex::new(None);
+type InstalledSnapshot = Arc<OnceLock<(Instant, Vec<InstalledApp>)>>;
+static INSTALLED_CACHE: Mutex<Option<InstalledSnapshot>> = Mutex::new(None);
 
 /// Olvida lo que se sabía del equipo, porque acaba de cambiar.
 pub fn forget_installed() {
@@ -2422,14 +2434,39 @@ pub fn forget_installed() {
 /// las dos cosas ya cacheadas, así que se puede pedir cada vez que se dibuja
 /// una lista.
 pub fn installed_apps() -> Vec<InstalledApp> {
-    if let Some((stored, apps)) = INSTALLED_CACHE.lock().as_ref() {
-        if stored.elapsed() < INSTALLED_TTL {
+    cached_installed_apps(&INSTALLED_CACHE, scan_installed_apps)
+}
+
+fn cached_installed_apps(
+    cache: &Mutex<Option<InstalledSnapshot>>,
+    scan: impl Fn() -> Vec<InstalledApp>,
+) -> Vec<InstalledApp> {
+    loop {
+        // Varias búsquedas simultáneas comparten un solo PowerShell. Soltar el
+        // cerrojo antes de esperar permite invalidar la lectura al instalar.
+        let snapshot = {
+            let mut slot = cache.lock();
+            if let Some((stored, _)) = slot.as_ref().and_then(|current| current.get()) {
+                if stored.elapsed() >= INSTALLED_TTL {
+                    *slot = None;
+                }
+            }
+            slot.get_or_insert_with(Default::default).clone()
+        };
+        let (_, apps) = snapshot.get_or_init(|| {
+            let apps = scan();
+            (Instant::now(), apps)
+        });
+        // Si cambió el equipo durante la consulta, recoger la nueva lectura:
+        // la anterior no puede volver a publicar lo que se acaba de quitar.
+        if cache
+            .lock()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &snapshot))
+        {
             return apps.clone();
         }
     }
-    let apps = scan_installed_apps();
-    *INSTALLED_CACHE.lock() = Some((Instant::now(), apps.clone()));
-    apps
 }
 
 /// El nombre visible de cada familia, según el menú Inicio, y con qué abrirla.
@@ -2904,6 +2941,7 @@ pub async fn scan_updates(
     let installed = tokio::task::spawn_blocking(installed_apps)
         .await
         .unwrap_or_default();
+    let index = index_by_family(&installed);
     let total = families.len();
     let mut done = 0;
     on_progress(done, total);
@@ -2919,13 +2957,12 @@ pub async fn scan_updates(
     }
 
     futures_util::stream::iter(families.into_iter().map(|family| {
-        let installed = installed.clone();
+        // Las consultas en paralelo leen la misma lista. Copiarla para cada
+        // familia duplicaba todas las rutas y nombres N veces.
+        let installed_app = index.get(&family.to_ascii_lowercase()).copied();
         let ring = ring.clone();
         let arch = arch.clone();
         async move {
-            let installed_app = installed
-                .iter()
-                .find(|app| app.family.eq_ignore_ascii_case(&family));
             let installed_version = installed_app
                 .map(|app| app.version.clone())
                 .unwrap_or_default();
@@ -2935,7 +2972,7 @@ pub async fn scan_updates(
                 product_id: None,
                 title: None,
                 icon_url: None,
-                installed_version: installed_version.clone(),
+                installed_version,
                 latest_version: None,
                 update_available: false,
                 error: None,
@@ -3763,6 +3800,48 @@ Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe"
     }
 
     #[test]
+    fn las_consultas_concurrentes_comparten_la_lectura_de_windows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = Mutex::new(None);
+        let reads = AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    start.wait();
+                    cached_installed_apps(&cache, || {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        Vec::new()
+                    });
+                });
+            }
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn la_lectura_invalidada_en_curso_no_rellena_la_cache() {
+        let cache = Mutex::new(None);
+        let reads = std::cell::Cell::new(0);
+        let scan = || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                // Una instalación termina mientras PowerShell sigue leyendo.
+                *cache.lock() = None;
+            }
+            Vec::new()
+        };
+        cached_installed_apps(&cache, scan);
+        assert_eq!(reads.get(), 2);
+        cached_installed_apps(&cache, scan);
+        assert_eq!(reads.get(), 2);
+        let expired = OnceLock::from((Instant::now() - INSTALLED_TTL, Vec::new()));
+        *cache.lock() = Some(Arc::new(expired));
+        cached_installed_apps(&cache, scan);
+        assert_eq!(reads.get(), 3);
+    }
+
+    #[test]
     fn un_resultado_de_busqueda_sabe_si_ya_esta_instalado() {
         let instaladas = vec![
             InstalledApp {
@@ -3806,12 +3885,17 @@ Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe"
         };
 
         let mut products = [
-            product("9A", &["Microsoft.WindowsTerminal_8wekyb3d8bbwe"]),
+            product("9A", &["Microsoft.WINDOWSTERMINAL_8wekyb3d8bbwe"]),
             product("9B", &["Contoso.Otra_abc"]),
             product("9C", &["Microsoft.SecHealthUI_8wekyb3d8bbwe"]),
             product("9D", &[]),
         ];
-        annotate_installed_with(&mut products, &instaladas);
+        let mut duplicadas = instaladas.clone();
+        duplicadas.push(InstalledApp {
+            version: "2.0.0".into(),
+            ..instaladas[0].clone()
+        });
+        annotate_installed_with(&mut products, &duplicadas);
 
         assert!(products[0].installed);
         assert_eq!(products[0].installed_version.as_deref(), Some("1.22.0"));

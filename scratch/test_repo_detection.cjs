@@ -7,14 +7,14 @@ const source = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
 const context = vm.createContext({
   REPOS: { choco: { prefix: 'choco-', source_type: 'choco', package_field: 'choco_id' } },
   state: { catalog: [], statuses: {}, busy: {}, repos: { choco: { results: [] } } },
-  derived: { catalogById: new Map(), repoPackages: new Map(), taskByAppId: new Map() },
+  derived: { catalogById: new Map(), catalogPackageKeys: { winget: new Set(), choco: new Set() }, repoPackages: new Map(), taskByAppId: new Map() },
   escapeHtml: String,
   avatarBackground: () => '',
   renderAvatar: () => '',
 });
 vm.runInContext('function appStatus(id) { return state.statuses[id] || {}; }', context);
 for (const name of ['repoAppId', 'repoAppShape', 'repoCatalogEntry', 'repoPackageByAppId',
-  'knownApps', 'installedRepoApp', 'isStatusPending', 'actionButtons', 'versionLabel', 'cardMetaHtml', 'updateVersionBadge', 'updateTagHtml', 'updateTargetHtml', 'repoCardHtml', 'findApp']) {
+  'knownApps', 'installedRepoIndex', 'installedRepoApp', 'isStatusPending', 'actionButtons', 'versionLabel', 'cardMetaHtml', 'updateVersionBadge', 'updateTagHtml', 'updateTargetHtml', 'repoCardHtml', 'findApp']) {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, name);
   const end = source.indexOf('\n}', start) + 2;
@@ -23,7 +23,7 @@ for (const name of ['repoAppId', 'repoAppShape', 'repoCatalogEntry', 'repoPackag
 
 const pkg = { key: 'cheatengine', name: 'Cheat Engine', version: '7.7', publisher: 'Dark Byte' };
 context.state.repos.choco.results = [pkg];
-const render = () => context.repoCardHtml('choco', pkg, 0);
+const render = () => context.repoCardHtml('choco', pkg);
 assert.match(render(), /data-repo-install=/);
 
 context.state.busy['choco-cheatengine'] = 'installing';
@@ -60,4 +60,10 @@ assert.match(render(), /data-uninstall="saved-cheatengine"/);
 assert.doesNotMatch(render(), /data-repo-install=/);
 context.state.statuses['saved-cheatengine'].installed = false;
 assert.match(render(), /data-repo-install=/);
+
+// Una coincidencia de nombre nunca debe ofrecer las acciones de otro paquete.
+const sameName = { key: 'other-package', name: pkg.name };
+context.state.statuses['saved-cheatengine'].installed = true;
+assert.match(context.repoCardHtml('choco', sameName), /data-repo-install=/);
+assert.match(context.repoCardHtml('choco', { ...pkg, key: 'CheatEngine' }), /data-launch="saved-cheatengine"/);
 console.log('Repository detection UI: all regression checks passed.');

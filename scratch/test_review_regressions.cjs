@@ -250,8 +250,12 @@ function updateSelectionEligibility() {
   assert.equal(ctx.isUpdateSelectable('thorium'), false, 'a row waiting in the running batch is already asked for');
   assert.equal(ctx.isUpdateSelectable('steam'), false, 'nothing to update');
   assert.equal(ctx.isUpdateSelectable('msstore:9PLM9XGG6VKS'), true, 'Microsoft Store rows use their batch key');
+  const report = ctx.msStoreUpdateOf(codex.family);
+  assert.equal(ctx.isUpdateSelectable('msstore:9PLM9XGG6VKS', report), true);
+  assert.equal(ctx.isUpdateSelectable('msstore:OTHER', report), false);
   ctx.state.msstore.installing['9PLM9XGG6VKS'] = 'update';
   assert.equal(ctx.isUpdateSelectable('msstore:9PLM9XGG6VKS'), false);
+  assert.equal(ctx.isUpdateSelectable('msstore:9PLM9XGG6VKS', report), false);
   ctx.pruneUpdateSelection();
   assert.deepEqual([...ctx.state.updateSelection], ['notepad']);
   assert.equal(ctx.activeSelection(), ctx.state.updateSelection);
@@ -331,16 +335,22 @@ async function startupVerification() {
 function restoredRepositories() {
   const external = { id: 'winget-demo', name: 'Demo', winget_id: 'Vendor.Demo' };
   const ctx = vm.createContext({
-    state: { catalog: [], repoEntries: [] },
-    derived: { catalogById: new Map(), repoPackages: new Map() },
+    state: { catalog: [], repoEntries: [], resolvedIcons: {} },
+    derived: { catalogGeneration: 0, catalogById: new Map(), repoPackages: new Map() },
+    buildBaseIconCandidates: () => [], rebuildCatalogSearchBlobs() {},
     repoPackageByAppId: () => null,
   });
-  load(ctx, ['replaceRepoEntries', 'knownApps', 'findApp']);
+  load(ctx, ['replaceCatalog', 'replaceRepoEntries', 'knownApps', 'findApp']);
+  ctx.replaceCatalog([]);
   ctx.replaceRepoEntries([external]);
   assert.equal(ctx.findApp(external.id), external);
   assert.equal(ctx.knownApps().length, 1);
-  ctx.state.catalog = [{ id: 'curated-demo', winget_id: 'Vendor.Demo' }];
+  ctx.replaceCatalog([{ id: 'curated-demo', winget_id: 'VENDOR.demo' }]);
   assert.equal(ctx.knownApps().length, 1, 'curated packages must not be duplicated');
+  ctx.replaceRepoEntries([{ id: 'choco-other', choco_id: 'other' }]);
+  assert.equal(ctx.knownApps().length, 2, 'restoring repository entries refreshes the list');
+  ctx.replaceCatalog([{ id: 'new', choco_id: 'Other' }]);
+  assert.deepEqual(Array.from(ctx.knownApps(), app => app.id), ['new']);
 }
 
 // «Buscar actualizaciones» durante la consulta del arranque espera a ésa en vez
@@ -469,6 +479,10 @@ function visibleCounters() {
     { id: 'word', source_type: 'component', component_of: 'microsoft_365' },
   ];
   const ctx = vm.createContext({
+    derived: {
+      catalogById: new Map(catalog.map(app => [app.id, app])),
+      catalogPackageKeys: { winget: new Set(['vendor.demo']), choco: new Set() },
+    },
     state: {
       catalog,
       repoEntries: [{ id: 'winget-vendor.demo', winget_id: 'Vendor.Demo' }],
@@ -636,6 +650,30 @@ async function splashFadeCompletesBeforeRemoval() {
     assert.ok(cleared.includes(2));
     assert.equal(listeners.has('animationend'), false);
   }
+}
+
+function filteredStoreCards() {
+  const calculator = { family: 'Calc_abc', name: 'WindowsCalculator', display_name: 'Calculator' };
+  const notes = { family: 'Notes_abc', name: 'Notes', display_name: 'Notes' };
+  const ctx = vm.createContext({
+    state: { msstore: { installed: [calculator, notes], updates: {
+      calc_abc: { title: 'Calculadora de Windows', update_available: true },
+      notes_abc: { title: 'Notas', update_available: true },
+    } } },
+    msStoreScanButtonHtml: () => '', msStoreInstalledCardHtml: app => app.family,
+    msStoreRingLabel: () => 'Retail', escapeHtml: String,
+  });
+  load(ctx, ['msStoreMatchesSearch', 'msStoreUpdateOf', 'msStoreUpdatesList',
+    'msStoreInstalledSectionHtml', 'msStoreUpdatesSectionHtml']);
+  for (const text of ['calculadora de windows', 'calculator', 'calc_abc', 'windowscalculator']) {
+    assert.ok(ctx.msStoreMatchesSearch(calculator, text), text);
+  }
+  assert.equal(ctx.msStoreMatchesSearch(notes, 'calculadora'), false);
+  const visible = [calculator];
+  assert.match(ctx.msStoreInstalledSectionHtml(visible), /1 aplicación · 1 con actualización/);
+  assert.doesNotMatch(ctx.msStoreUpdatesSectionHtml(visible), /Notes_abc/);
+  assert.equal(ctx.msStoreUpdatesSectionHtml([]), '');
+  assert.equal(ctx.msStoreUpdatesList().length, 2, 'Filtrar no cambia el total global');
 }
 
 function externalInstalledSearch() {
@@ -851,6 +889,70 @@ async function sessionConnectionWatch() {
   assert.equal(probes.length, 0);
 }
 
+function taskChangesOnlyTouchAffectedCards() {
+  const state = { tasks: [], finished: new Set() };
+  let progress;
+  const ctx = vm.createContext({
+    state, derived: { taskByAppId: new Map() },
+    ACTIVE_TASK_STATES: new Set(['queued', 'downloading', 'paused', 'installing', 'cancelling']),
+    stateColor() {}, setStatus() {}, setTransientStatus() {}, setProgress(value) { progress = value; },
+  });
+  load(ctx, ['replaceTasks', 'renderDlPanel']);
+  const first = { app_id: 'a', state: 'downloading', progress: 10 };
+  const second = { app_id: 'b', state: 'queued', progress: 0 };
+  const more = { ...first, progress: 36 };
+  const done = { ...second, state: 'done', progress: 100 };
+  assert.deepEqual([...ctx.replaceTasks([first, second])], ['a', 'b']);
+  assert.deepEqual([...ctx.replaceTasks([more, second])], []);
+  ctx.renderDlPanel();
+  assert.equal(progress, 18, 'El progreso avanza aunque no cambien los botones');
+  assert.deepEqual([...ctx.replaceTasks([more, { ...second, state: 'installing' }])], ['b']);
+  assert.deepEqual([...ctx.replaceTasks([more, done])], ['b']);
+  ctx.renderDlPanel();
+  assert.equal(progress, 36, 'Las descargas terminadas no afectan a la media');
+  assert.deepEqual([...ctx.replaceTasks([more])], []);
+  assert.deepEqual([...ctx.replaceTasks([])], ['a']);
+  ctx.renderDlPanel();
+  assert.equal(progress, 0);
+}
+
+async function storeInventoryAfterChanges() {
+  const pending = [];
+  const store = { installed: [], installedLoaded: false, updates: {}, inventoryRevision: 0 };
+  const ctx = vm.createContext({
+    state: { msstore: store }, ensureMsStoreOptions: async () => {},
+    invoke: cmd => new Promise(resolve => pending.push({ cmd, resolve })),
+    clientLog: () => assert.fail('Unexpected inventory error'),
+    applyMsStoreUpdateSuppression: report => report,
+  });
+  vm.runInContext('const sharedInvokeRequests = new Map();', ctx);
+  load(ctx, ['invokeShared', 'ensureMsStoreInstalled', 'changedMsStoreFamilies', 'runMsStoreUpdatesScan']);
+  const old = ctx.ensureMsStoreInstalled();
+  const duplicate = ctx.ensureMsStoreInstalled({ force: true });
+  assert.equal(pending.length, 1);
+  const fresh = ctx.ensureMsStoreInstalled({ afterChange: true });
+  assert.equal(pending.length, 2, 'Una instalación requiere una nueva lectura de Windows');
+  const app = { family: 'Calc_abc', full_name: 'Calc_1', version: '1' };
+  const notes = { family: 'Notes_abc', version: '1' };
+  const gone = { family: 'Gone_abc', version: '1' };
+  pending[1].resolve([app, notes, gone]);
+  await fresh;
+  pending[0].resolve([]);
+  await Promise.all([old, duplicate]);
+  assert.equal(store.installed.length, 3, 'La primera respuesta llega tarde y se descarta');
+  store.updates.calc_abc = { update_available: true };
+  const scan = ctx.runMsStoreUpdatesScan();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending[2].cmd, 'msstore_check_updates');
+  const refresh = ctx.ensureMsStoreInstalled({ afterChange: true });
+  pending[3].resolve([{ ...app, full_name: 'Calc_2', version: '2' }, notes]);
+  await refresh;
+  assert.equal(store.updates.calc_abc, undefined, 'Se olvida la oferta de la versión anterior');
+  pending[2].resolve([app, notes, gone].map(item => ({ family: item.family, update_available: true })));
+  await scan;
+  assert.deepEqual(Object.keys(store.updates), ['notes_abc'], 'Solo sigue vigente la aplicación sin cambios');
+}
+
 async function sharedReadRequests() {
   let calls = 0, complete;
   const ctx = vm.createContext({
@@ -1045,6 +1147,7 @@ async function runningUpdatesAsk() {
   await startupConnectionGate();
   await sessionOfflineScreen();
   await sessionConnectionWatch();
+  filteredStoreCards();
   externalInstalledSearch();
   await syncFadeCompletesBeforeRemoval();
   await splashFadeCompletesBeforeRemoval();
@@ -1072,6 +1175,8 @@ async function runningUpdatesAsk() {
   updateCardMeta();
   await startupVerification();
   await sharedReadRequests();
+  await storeInventoryAfterChanges();
+  taskChangesOnlyTouchAffectedCards();
   indexedCatalogCards();
   catalogDescriptionsAreLocalized();
   console.log('Review regressions: cancellation, portable choices, repository restore, self-update errors and waits, install queue, update selection, open apps asked before updating, update card badges, start-up verification, Microsoft Store scan reuse, status bar update count, shared reads, indexed cards, localized catalog descriptions, web-app browser choice, visible counters and version labels passed.');

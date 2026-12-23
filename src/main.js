@@ -286,6 +286,7 @@ const state = {
     // hay que ir a buscarlo al servicio de entrega y tarda.
     installed: [],
     installedLoaded: false,
+    inventoryRevision: 0,
     updates: {},
     suppressedUpdates: loadMsStoreSuppressedUpdates(),
     updateFamilyByProduct: {},
@@ -331,6 +332,7 @@ const state = {
 const derived = {
   catalogGeneration: 0,
   catalogById: new Map(),
+  knownApps: null,
   searchBlobs: new Map(),
   taskByAppId: new Map(),
   iconCandidatesById: new Map(),
@@ -376,6 +378,7 @@ function rebuildCatalogSearchBlobs() {
 
 function replaceCatalog(catalog) {
   derived.catalogGeneration += 1;
+  derived.knownApps = null;
   state.catalog = Array.isArray(catalog) ? catalog : [];
   derived.catalogById = new Map(state.catalog.map((app) => [app.id, app]));
   derived.iconCandidatesById = new Map(
@@ -419,14 +422,23 @@ function replaceCatalog(catalog) {
 
 function replaceRepoEntries(entries) {
   state.repoEntries = Array.isArray(entries) ? entries : [];
+  derived.knownApps = null;
 }
 
 function knownApps() {
-  const extra = (state.repoEntries || []).filter((entry) => !state.catalog.some((app) =>
-    app.id === entry.id || (entry.winget_id && app.winget_id === entry.winget_id) ||
-    (entry.choco_id && app.choco_id === entry.choco_id)
-  ));
-  return [...state.catalog, ...extra];
+  if (!state.repoEntries?.length) return state.catalog;
+  // La lista solo cambia al recargar las fichas. Los estados de instalación
+  // siguen consultándose en cada uso, también tras instalar o desinstalar.
+  if (!derived.knownApps) {
+    const keys = derived.catalogPackageKeys;
+    const extra = state.repoEntries.filter((app) =>
+      !derived.catalogById.has(app.id) &&
+      !keys.winget.has(String(app.winget_id || "").toLowerCase()) &&
+      !keys.choco.has(String(app.choco_id || "").toLowerCase())
+    );
+    derived.knownApps = state.catalog.concat(extra);
+  }
+  return derived.knownApps;
 }
 
 function replaceStatuses(statuses) {
@@ -470,10 +482,19 @@ function reconcileStatusChanges(changes) {
 
 function replaceTasks(tasks) {
   state.tasks = Array.isArray(tasks) ? tasks : [];
-  derived.taskByAppId = new Map();
+  const previous = derived.taskByAppId;
+  const next = new Map();
+  const changed = new Set();
   for (const task of state.tasks) {
-    if (ACTIVE_TASK_STATES.has(task.state)) derived.taskByAppId.set(task.app_id, task);
+    if (!ACTIVE_TASK_STATES.has(task.state)) continue;
+    next.set(task.app_id, task);
+    if (previous.get(task.app_id)?.state !== task.state) changed.add(task.app_id);
   }
+  // El porcentaje alimenta el diálogo en cada evento, pero los botones solo
+  // cambian al entrar en un estado, salir de él o desaparecer la tarea.
+  for (const id of previous.keys()) if (!next.has(id)) changed.add(id);
+  derived.taskByAppId = next;
+  return changed;
 }
 
 let statusResetTimer = null;
@@ -1439,16 +1460,19 @@ function activeSelection() {
  * «Actualizar todo» —versión nueva y nada en marcha— y fuera de la tanda en
  * curso. `key` es la clave de la tanda: el id del catálogo o `msstore:PRODUCTO`.
  */
-function isUpdateSelectable(key) {
+function isUpdateSelectable(key, installedReport = null) {
   if (!key) return false;
   if (state.busy[key] || derived.taskByAppId.has(key)) return false;
   if (isBulkUpdateRunning() && state.bulkUpdate.byKey.has(key)) return false;
   if (key.startsWith("msstore:")) {
     const productId = key.slice("msstore:".length);
     if (state.msstore.installing[productId]) return false;
-    return msStoreUpdatesList().some(
-      (app) => String(msStoreUpdateOf(app.family)?.product_id || "").toUpperCase() === productId,
-    );
+    // Al dibujar la tarjeta ya conocemos su informe. Solo una clave suelta
+    // (por ejemplo, al depurar la selección) requiere buscar el producto.
+    const matches = (report) => !!report?.update_available &&
+      String(report.product_id || "").toUpperCase() === productId;
+    if (installedReport) return matches(installedReport);
+    return state.msstore.installed.some((app) => matches(msStoreUpdateOf(app.family)));
   }
   return !!findApp(key) && !!appStatus(key).update_available;
 }
@@ -1530,7 +1554,8 @@ function syncMsStoreCardSelection(card) {
   const key = card.dataset.updateKey;
   const installed = state.msstore.installed.find((app) => app.family === card.dataset.msFamily);
   if (!key || !installed) return;
-  const selectable = activeSelectionMode() === "update" && isUpdateSelectable(key);
+  const selectable = activeSelectionMode() === "update" &&
+    isUpdateSelectable(key, msStoreUpdateOf(installed.family));
   syncSelectToggle(card, msStoreInstalledShape(installed), {
     selectable,
     selected: selectable && state.updateSelection.has(key),
@@ -2000,11 +2025,35 @@ function msStoreInstalledShape(app) {
   };
 }
 
-async function ensureMsStoreInstalled({ force = false } = {}) {
+// La identidad completa cambia al actualizar. La versión del informe puede
+// ser la del bundle, por lo que no se compara con la del paquete interno.
+function changedMsStoreFamilies(before, after) {
+  const changed = new Set();
+  if (before === after) return changed;
+  const current = new Map(after.map((app) => [app.family.toLowerCase(), app]));
+  for (const app of before) {
+    const key = app.family.toLowerCase();
+    const now = current.get(key);
+    if (!now || now.full_name !== app.full_name || now.version !== app.version) changed.add(key);
+  }
+  return changed;
+}
+
+async function ensureMsStoreInstalled({ force = false, afterChange = false } = {}) {
   const store = state.msstore;
+  // Una lectura anterior a una instalación no puede contestar por el estado
+  // posterior ni sobrescribirlo si su respuesta llega con retraso.
+  if (afterChange) {
+    store.inventoryRevision++;
+    store.installedLoaded = false;
+  }
   if (store.installedLoaded && !force) return store.installed;
+  const revision = store.inventoryRevision;
   try {
-    store.installed = (await invokeShared("msstore_installed", {}, "equipo")) || [];
+    const installed = (await invokeShared("msstore_installed", {}, `equipo:${revision}`)) || [];
+    if (revision !== store.inventoryRevision) return store.installed;
+    for (const family of changedMsStoreFamilies(store.installed, installed)) delete store.updates[family];
+    store.installed = installed;
     store.installedLoaded = true;
   } catch (error) {
     void clientLog("warn", "msstore-installed", String(error?.stack || error));
@@ -2034,7 +2083,10 @@ async function scanMsStoreUpdates(options = {}) {
   // consultas.
   const full = !options.families;
   const running = msStoreFullScanInFlight;
-  if (full && running && (running.ring ?? store.ring) === store.ring && running.arch === store.arch) {
+  if (
+    full && running && running.revision === store.inventoryRevision &&
+    (running.ring ?? store.ring) === store.ring && running.arch === store.arch
+  ) {
     if (!options.quiet) renderContent();
     await running.scan.catch(() => {});
     return;
@@ -2049,7 +2101,9 @@ async function scanMsStoreUpdates(options = {}) {
     return runMsStoreUpdatesScan(options);
   })();
   msStoreScanInFlight = scan;
-  if (full) msStoreFullScanInFlight = { scan, ring: store.ring, arch: store.arch };
+  if (full) {
+    msStoreFullScanInFlight = { scan, ring: store.ring, arch: store.arch, revision: store.inventoryRevision };
+  }
   // La marca de ocupado la lleva el encadenado y no cada consulta: si la
   // pusiera cada una, entre la que acaba y la que espera se apagaría, y el
   // botón parpadearía disponible sin estarlo.
@@ -2082,6 +2136,7 @@ async function runMsStoreUpdatesScan({ families = null } = {}) {
   }
   if (!families.length) return;
 
+  const inventory = store.installed;
   try {
     const reports =
       (await invoke("msstore_check_updates", {
@@ -2089,8 +2144,13 @@ async function runMsStoreUpdatesScan({ families = null } = {}) {
         arch: store.arch,
         families,
       })) || [];
+    // Durante las consultas de red se puede haber instalado o quitado un
+    // paquete. El resto de informes aún corresponde a lo que hay en el equipo.
+    const changed = changedMsStoreFamilies(inventory, store.installed);
     for (const report of reports) {
-      store.updates[report.family.toLowerCase()] = applyMsStoreUpdateSuppression(report);
+      const family = report.family.toLowerCase();
+      if (changed.has(family)) continue;
+      store.updates[family] = applyMsStoreUpdateSuppression(report);
       if (report.error) {
         void clientLog("debug", "msstore-updates", `${report.family}: ${report.error}`);
       }
@@ -2355,7 +2415,7 @@ function msStoreInstalledCardHtml(app, index) {
   // En «Actualizaciones» se elige qué actualizar igual que en el catálogo; la
   // clave es la de su fila en la tanda.
   const updateKey = report?.product_id ? msStoreTaskId(report.product_id) : "";
-  const pickable = activeSelectionMode() === "update" && isUpdateSelectable(updateKey);
+  const pickable = activeSelectionMode() === "update" && isUpdateSelectable(updateKey, report);
   const picked = pickable && state.updateSelection.has(updateKey);
   return `
     <article class="app-card ms-card ms-installed-card${picked ? " is-selected" : ""}" data-ms-family="${escapeHtml(app.family)}"${productAttribute}
@@ -2774,14 +2834,25 @@ function repoPackageByAppId(appId) {
   return null;
 }
 
-function installedRepoApp(repoId, pkg) {
-  const entry = repoCatalogEntry(repoId, pkg);
-  if (appStatus(entry.id).installed) return entry;
+// Una sola pasada por subsección. El nombre solo sirve si la ficha no
+// declara un identificador de ese repositorio que contradiga el resultado.
+function installedRepoIndex(repoId) {
   const packageField = REPOS[repoId].package_field;
-  return knownApps().find((app) => appStatus(app.id).installed && (
-    String(app[packageField] || "").toLowerCase() === pkg.key.toLowerCase() ||
-    String(app.name || "").trim().toLowerCase() === pkg.name.trim().toLowerCase()
-  ));
+  const byKey = new Map();
+  const byName = new Map();
+  for (const app of knownApps()) {
+    if (!appStatus(app.id).installed) continue;
+    const key = String(app[packageField] || "").toLowerCase();
+    const index = key ? byKey : byName;
+    const value = key || String(app.name || "").trim().toLowerCase();
+    if (value && !index.has(value)) index.set(value, app);
+  }
+  return { byKey, byName };
+}
+
+function installedRepoApp(repoId, pkg, index = installedRepoIndex(repoId)) {
+  if (appStatus(repoAppId(repoId, pkg.key)).installed) return repoCatalogEntry(repoId, pkg);
+  return index.byKey.get(pkg.key.toLowerCase()) || index.byName.get(pkg.name.trim().toLowerCase());
 }
 
 function repoCardHtml(repoId, pkg, index) {
@@ -2792,7 +2863,7 @@ function repoCardHtml(repoId, pkg, index) {
   const avatarBg = avatarBackground(shape, accent);
   const letter = (pkg.name || pkg.key || "?")[0].toUpperCase();
   const busy = state.busy[appId];
-  const installedApp = installedRepoApp(repoId, pkg);
+  const installedApp = installedRepoApp(repoId, pkg, index);
   // Sin versión que enseñar —WinGet contesta «Unknown» a menudo— no se dice
   // nada antes que «vUnknown».
   const meta = [pkg.publisher, versionLabel(pkg.version, "")]
@@ -2869,6 +2940,7 @@ function repoInlineSectionHtml(repoId) {
   }
 
   const shown = inline.results.slice(0, REPO_INLINE_LIMIT);
+  const installed = installedRepoIndex(repoId);
   const rest = inline.results.length - shown.length;
   // El aviso va aquí y no en el diálogo de confirmación porque es lo que
   // cambia la decisión: instalar el primer paquete de Chocolatey instala
@@ -2893,7 +2965,7 @@ function repoInlineSectionHtml(repoId) {
     <section class="section repo-inline-section">
       ${head(`${inline.results.length} ${inline.results.length === 1 ? "paquete" : "paquetes"}`)}
       ${chocoNote}
-      <div class="grid">${shown.map((pkg, index) => repoCardHtml(repoId, pkg, index)).join("")}</div>
+      <div class="grid">${shown.map((pkg) => repoCardHtml(repoId, pkg, installed)).join("")}</div>
       ${
         rest > 0
           ? `<div class="ms-inline-note">Y ${rest} ${rest === 1 ? "paquete más" : "paquetes más"} en ${escapeHtml(repo.label)}. Afina la búsqueda para verlos.</div>`
@@ -2962,14 +3034,16 @@ async function installRepoPackage(repoId, packageKey) {
 
 function msStoreMatchesSearch(app, query) {
   if (!query) return true;
-  return `${app.display_name} ${app.name} ${app.family}`.toLocaleLowerCase("es-ES").includes(query);
+  // La tarjeta enseña el título de la Store cuando ya lo conocemos. Mantener
+  // también los nombres de Windows permite buscar por cualquiera de los dos.
+  const title = msStoreUpdateOf(app.family)?.title || "";
+  return `${title} ${app.display_name || ""} ${app.name} ${app.family}`.toLocaleLowerCase("es-ES").includes(query);
 }
 
 /// La subsección de «Aplicaciones instaladas» con lo que vino de la Microsoft Store.
-function msStoreInstalledSectionHtml(query) {
-  const apps = state.msstore.installed.filter((app) => msStoreMatchesSearch(app, query));
+function msStoreInstalledSectionHtml(apps) {
   if (!apps.length) return "";
-  const pending = msStoreUpdatesList().length;
+  const pending = apps.filter((app) => msStoreUpdateOf(app.family)?.update_available).length;
   return `
     <section class="section">
       <div class="section-head ms-section-head">
@@ -2984,8 +3058,7 @@ function msStoreInstalledSectionHtml(query) {
 }
 
 /// El bloque de actualizaciones pendientes que vienen de la Microsoft Store.
-function msStoreUpdatesSectionHtml(query) {
-  const apps = msStoreUpdatesList().filter((app) => msStoreMatchesSearch(app, query));
+function msStoreUpdatesSectionHtml(apps) {
   if (!apps.length) return "";
   return `
     <section class="section">
@@ -3680,12 +3753,12 @@ async function uninstallMsStoreApp(family) {
         const outcome = await invoke("msstore_uninstall", { family });
         closeModal();
         delete state.msstore.updates[String(family).toLowerCase()];
-        await ensureMsStoreInstalled({ force: true });
+        await ensureMsStoreInstalled({ afterChange: true });
         setTransientStatus(`${shape.name} se desinstaló correctamente`, "var(--green)", 5000);
         showAlertModal("Desinstalación completada", outcome);
       } catch (error) {
         closeModal();
-        await ensureMsStoreInstalled({ force: true });
+        await ensureMsStoreInstalled({ afterChange: true });
         setTransientStatus(`No se pudo desinstalar ${shape.name}`, "var(--red)", 5000);
         showAlertModal("Error al desinstalar", String(error));
       } finally {
@@ -3993,9 +4066,9 @@ function renderContentView() {
   // Va en su propio bloque porque de él se saben cosas distintas.
   const storeSection =
     state.section === "installed"
-      ? msStoreInstalledSectionHtml(searchQuery)
+      ? msStoreInstalledSectionHtml(storeApps)
       : state.section === "updates"
-        ? msStoreUpdatesSectionHtml(searchQuery)
+        ? msStoreUpdatesSectionHtml(storeApps)
         : "";
   html += storeSection;
 
@@ -5039,10 +5112,8 @@ function stateColor(s) {
 
 async function syncDownloadTasks() {
   try {
-    const previousIds = new Set(derived.taskByAppId.keys());
     const tasks = await invoke("get_tasks");
-    replaceTasks(tasks || []);
-    updateVisibleAppActions(new Set([...previousIds, ...derived.taskByAppId.keys()]));
+    updateVisibleAppActions(replaceTasks(tasks));
     renderDlPanel();
   } catch (e) {
     console.error("No se pudieron actualizar las descargas", e);
@@ -5051,10 +5122,8 @@ async function syncDownloadTasks() {
 
 async function invokeDownloadAction(cmd, args = {}) {
   try {
-    const previousIds = new Set(derived.taskByAppId.keys());
     await invoke(cmd, args);
-    replaceTasks((await invoke("get_tasks")) || []);
-    updateVisibleAppActions(new Set([...previousIds, ...derived.taskByAppId.keys()]));
+    updateVisibleAppActions(replaceTasks(await invoke("get_tasks")));
     renderDlPanel();
     updatePackageOperation(state.tasks);
     updateBulkOperation(state.tasks);
@@ -5068,7 +5137,7 @@ function renderDlPanel() {
 
   if (tasks.length) {
     const latest = tasks[tasks.length - 1];
-    if (["queued", "downloading", "paused", "installing", "cancelling"].includes(latest.state)) {
+    if (ACTIVE_TASK_STATES.has(latest.state)) {
       setStatus(`${latest.name} — ${latest.status}`, stateColor(latest.state));
     } else if (latest.state === "done" && !state.finished.has(latest.app_id)) {
       state.finished.add(latest.app_id);
@@ -5079,14 +5148,11 @@ function renderDlPanel() {
     }
   }
 
-  const activeTasks = tasks.filter((t) =>
-    ["queued", "downloading", "paused", "installing", "cancelling"].includes(t.state)
-  );
-  if (activeTasks.length) {
-    const avg = Math.round(
-      activeTasks.reduce((s, t) => s + (t.progress || 0), 0) / activeTasks.length
-    );
-    setProgress(avg);
+  const activeTasks = derived.taskByAppId;
+  if (activeTasks.size) {
+    let total = 0;
+    for (const task of activeTasks.values()) total += task.progress || 0;
+    setProgress(Math.round(total / activeTasks.size));
   } else if (tasks.length && tasks.every((t) => t.state === "done")) {
     setProgress(100);
   } else {
@@ -5906,7 +5972,8 @@ function settleBulkUpdate() {
 
   void (async () => {
     try {
-      await ensureMsStoreInstalled({ force: true });
+      const changedStore = bulk.items.some((item) => item.kind === "msstore" && item.state === "done");
+      await ensureMsStoreInstalled({ force: true, afterChange: changedStore });
       await reconcileRuntimeFromBootstrap();
       replaceStatuses((await invoke("check_updates")) || state.statuses);
       state.lastUpdateScan = new Date();
@@ -6500,7 +6567,11 @@ async function refreshStore({ reportErrors = true, silent = false } = {}) {
       updateSyncModal(40, "Analizando registro y programas instalados...");
     }
     setProgress(40);
-    replaceStatuses((await invoke("refresh_statuses")) || {});
+    const [statuses] = await Promise.all([
+      invoke("refresh_statuses"),
+      ensureMsStoreInstalled({ force: true }),
+    ]);
+    replaceStatuses(statuses || {});
     if (!silent) {
       updateSyncModal(85, "Comprobando versiones y actualizaciones...");
     }
@@ -6994,7 +7065,6 @@ async function refreshInstalledFromBootstrap() {
 }
 
 async function reconcileRuntimeFromBootstrap({ includeCatalog = false, includeSettings = false } = {}) {
-  const previousTaskIds = new Set(state.tasks.map((task) => task.app_id));
   const data = await invoke("get_bootstrap");
   if (includeCatalog) {
     replaceCatalog(data.catalog || []);
@@ -7004,7 +7074,7 @@ async function reconcileRuntimeFromBootstrap({ includeCatalog = false, includeSe
   state.installed = data.installed || {};
   replaceRepoEntries(data.repo_entries || []);
   const changes = replaceStatuses(data.statuses || {});
-  replaceTasks(data.tasks || []);
+  const changedTasks = replaceTasks(data.tasks);
   if (includeSettings) {
     state.settings = data.settings || state.settings;
     syncLanguageWithSettings();
@@ -7012,7 +7082,7 @@ async function reconcileRuntimeFromBootstrap({ includeCatalog = false, includeSe
   }
   renderAppVersion();
   reconcileStatusChanges(changes);
-  updateVisibleAppActions(new Set([...previousTaskIds, ...state.tasks.map((task) => task.app_id)]));
+  updateVisibleAppActions(changedTasks);
   renderDlPanel();
   updatePackageOperation(state.tasks);
   updateBulkOperation(state.tasks);
@@ -8224,13 +8294,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-refresh").addEventListener("click", () => refreshStore());
 
   backendEventHandlers.set("downloads-changed", (ev) => {
-    const previousStates = new Map(state.tasks.map((task) => [task.app_id, task.state]));
-    replaceTasks(ev.payload.tasks || []);
-    const currentStates = new Map(state.tasks.map((task) => [task.app_id, task.state]));
-    const affected = new Set([...previousStates.keys(), ...currentStates.keys()]);
-    if ([...affected].some((id) => previousStates.get(id) !== currentStates.get(id))) {
-      updateVisibleAppActions(affected);
-    }
+    const changed = replaceTasks(ev.payload.tasks);
+    if (changed.size) updateVisibleAppActions(changed);
     renderDlPanel();
     updatePackageOperation(state.tasks);
     updateBulkOperation(state.tasks);
@@ -8306,7 +8371,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (String(report?.product_id || "").toUpperCase() === id) families.add(family);
       }
       for (const family of families) delete state.msstore.updates[family];
-      await ensureMsStoreInstalled({ force: true });
+      await ensureMsStoreInstalled({ afterChange: true });
       const installedNow = [...families].filter((family) => msStoreInstalledByFamily(family));
       if (installedNow.length) {
         void scanMsStoreUpdates({ families: installedNow, quiet: true });
