@@ -27,6 +27,9 @@ pub enum Target {
     Program {
         executable: PathBuf,
         arguments: Option<String>,
+        /// El de `launch_icon`: un `.bat` no trae icono propio y Windows le
+        /// pondría el genérico de los scripts.
+        icon: Option<PathBuf>,
     },
     /// Una aplicación empaquetada (`shell:AppsFolder\…`). Windows ya la lista
     /// en el menú Inicio por su cuenta: solo puede faltar en el escritorio.
@@ -120,15 +123,30 @@ pub fn plan_for(
         })
         .collect::<Vec<_>>()
         .join(" ");
+    let icon = launch_icon(entry, &executable);
     Some(Plan {
         name: name.to_string(),
         names,
         target: Target::Program {
             executable,
             arguments: (!arguments.is_empty()).then_some(arguments),
+            icon,
         },
         folders,
     })
+}
+
+/// El icono que declara `launch_icon`, relativo a la carpeta del ejecutable
+/// (`support\ghidra.ico` junto a `ghidraRun.bat`), si existe y no sale de ella.
+fn launch_icon(entry: &Value, executable: &Path) -> Option<PathBuf> {
+    let relative = Path::new(entry.get("launch_icon").and_then(Value::as_str)?.trim());
+    let stays_inside = relative
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if !stays_inside {
+        return None;
+    }
+    Some(executable.parent()?.join(relative)).filter(|icon| icon.is_file())
 }
 
 /// Dónde se buscan y dónde se escriben los accesos. Aparte para que las pruebas
@@ -281,13 +299,14 @@ impl Plan {
             Target::Program {
                 executable,
                 arguments,
+                icon,
             } => write_shortcut(
                 link,
                 executable,
                 &self.name,
                 &Extras {
                     arguments: arguments.as_deref(),
-                    icon: None,
+                    icon: icon.as_deref(),
                 },
             ),
             Target::Packaged(moniker) => write_shell_shortcut(link, moniker, &self.name),
@@ -566,9 +585,40 @@ mod tests {
             target: Target::Program {
                 executable: app.join("App.exe"),
                 arguments: None,
+                icon: None,
             },
             folders: vec![app.to_path_buf()],
         }
+    }
+
+    #[test]
+    fn a_launcher_script_carries_the_icon_its_entry_declares() {
+        let sandbox = sandbox("icon");
+        let script = sandbox.app.join("ghidraRun.bat");
+        std::fs::write(&script, "@echo off\r\n").unwrap();
+        std::fs::create_dir_all(sandbox.app.join("support")).unwrap();
+        let icon = sandbox.app.join(r"support\ghidra.ico");
+        std::fs::copy(r"C:\Windows\System32\cmd.exe", &icon).unwrap();
+
+        let entry = serde_json::json!({ "launch_icon": "support/ghidra.ico" });
+        assert_eq!(launch_icon(&entry, &script), Some(icon.clone()));
+        // Nunca fuera de la carpeta del programa, ni algo que no existe.
+        let outside = serde_json::json!({ "launch_icon": r"..\Desktop\x.ico" });
+        assert_eq!(launch_icon(&outside, &script), None);
+        let missing = serde_json::json!({ "launch_icon": "support/otro.ico" });
+        assert_eq!(launch_icon(&missing, &script), None);
+
+        let plan = Plan {
+            target: Target::Program {
+                executable: script,
+                arguments: None,
+                icon: Some(icon),
+            },
+            ..plan(&sandbox.app, "Ghidra")
+        };
+        ensure_at(&plan, &sandbox.places);
+        let desktop = sandbox.places.desktop.as_ref().unwrap().join("Ghidra.lnk");
+        assert!(desktop.is_file());
     }
 
     #[test]
@@ -638,6 +688,7 @@ mod tests {
             target: Target::Program {
                 executable: sandbox.app.join("App2.exe"),
                 arguments: None,
+                icon: None,
             },
             ..old_plan
         };
@@ -722,6 +773,7 @@ mod tests {
                 Target::Program {
                     executable,
                     arguments,
+                    ..
                 } => format!(
                     "{}{}",
                     executable.display(),

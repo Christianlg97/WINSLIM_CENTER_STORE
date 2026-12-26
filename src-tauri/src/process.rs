@@ -155,7 +155,8 @@ pub fn launch_elevated(executable: &Path, arguments: &[String]) -> Result<(), St
 /// Starts a command through the already-running Explorer shell. On Windows,
 /// Explorer normally owns the interactive user's medium-integrity token, so
 /// this is the appropriate fallback for per-user uninstallers rejected when
-/// WinSlimCenter itself is running elevated.
+/// WinSlimCenter itself is running elevated. Launcher scripts go this way too:
+/// Explorer also holds the current environment, PATH changes included.
 pub fn launch_as_interactive_user(
     executable: &Path,
     arguments: &str,
@@ -209,9 +210,15 @@ pub fn launch_as_interactive_user(
         }
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         Err(if detail.is_empty() {
-            "Explorer no pudo iniciar el desinstalador con el usuario interactivo.".into()
+            format!(
+                "Explorer no pudo iniciar '{}' con el usuario interactivo.",
+                executable.display()
+            )
         } else {
-            format!("Explorer no pudo iniciar el desinstalador: {detail}")
+            format!(
+                "Explorer no pudo iniciar '{}': {detail}",
+                executable.display()
+            )
         })
     }
 

@@ -1859,7 +1859,7 @@
     "description": "Compilador y descompilador de recursos para editar ejecutables de Windows 32/64 bits (.exe y .dll).",
     "version": "latest",
     "author": "Angus Johnson",
-    "category": "Herramientas de línea de comandos",
+    "category": "Ingeniería inversa",
     "section": "Desarrollo",
     "source_type": "wget",
     "download_url": "https://www.angusj.com/resourcehacker/resource_hacker.zip",
@@ -1871,6 +1871,435 @@
     "icon_url": "assets/catalog/resource_hacker.svg",
     "accent_color": "#0284c7",
     "featured": false
+  },
+  {
+    "id": "ghidra",
+    "name": "Ghidra",
+    "description": "Suite de ingeniería inversa de la NSA: desensambla y descompila binarios de muchas arquitecturas, con análisis por scripts en Java y Python. Instala también Java 25 (Eclipse Temurin), que necesita para abrirse.",
+    "version": "latest",
+    "author": "National Security Agency",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "github_release",
+    "github_repo": "NationalSecurityAgency/ghidra",
+    "asset_pattern": "ghidra_*_PUBLIC_*.zip",
+    "winget_dependencies": [
+      {
+        "name": "Java 25 (Eclipse Temurin JDK)",
+        "winget_id": "EclipseAdoptium.Temurin.25.JDK",
+        "winget_source": "winget"
+      }
+    ],
+    "launch_executable": "ghidraRun.bat",
+    "launch_icon": "support/ghidra.ico",
+    "detect_names": [
+      "Ghidra"
+    ],
+    "icon_url": "assets/catalog/ghidra.png",
+    "accent_color": "#d32f2f"
+  },
+  {
+    "id": "ida_free",
+    "name": "IDA Free",
+    "description": "La versión gratuita del desensamblador IDA de Hex-Rays, con descompilador en la nube para x86 y x64. Se descarga desde su web con una cuenta de Hex-Rays.",
+    "version": "latest",
+    "author": "Hex-Rays",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "web",
+    "web_url": "https://hex-rays.com/ida-free",
+    "detect_names": [
+      "IDA Free",
+      "IDA Freeware"
+    ],
+    "icon_url": "assets/catalog/ida_free.svg",
+    "icon_background": "#2b2b2b",
+    "icon_padding": 0,
+    "accent_color": "#3d3d3d"
+  },
+  {
+    "id": "binary_ninja",
+    "name": "Binary Ninja Free",
+    "description": "Edición gratuita de Binary Ninja para uso no comercial: desensamblador y descompilador con interfaz moderna y vistas intermedias para analizar binarios.",
+    "version": "latest",
+    "author": "Vector 35",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "Vector35.BinaryNinja",
+    "winget_source": "winget",
+    "launch_executable": "binaryninja.exe",
+    "detect_names": [
+      "Binary Ninja"
+    ],
+    "icon_url": "assets/catalog/binary_ninja.png",
+    "accent_color": "#d7262b"
+  },
+  {
+    "id": "cutter",
+    "name": "Cutter",
+    "description": "Interfaz gráfica libre de Rizin para desensamblar, depurar y analizar binarios, con el descompilador de Ghidra integrado.",
+    "version": "latest",
+    "author": "Rizin",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "Rizin.Cutter",
+    "winget_source": "winget",
+    "launch_executable": "cutter.exe",
+    "detect_names": [
+      "Cutter"
+    ],
+    "icon_url": "assets/catalog/cutter.png",
+    "accent_color": "#2d2d2d"
+  },
+  {
+    "id": "radare2",
+    "name": "radare2 (CLI)",
+    "description": "Framework de ingeniería inversa para la terminal: desensamblador, depurador, editor hexadecimal y análisis de binarios con comandos programables. Se abre como consola.",
+    "version": "latest",
+    "author": "radareorg",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "RadareOrg.Radare2",
+    "winget_source": "winget",
+    "launch_executable": "radare2.exe",
+    "launch_args": [
+      "-"
+    ],
+    "detect_names": [
+      "radare2"
+    ],
+    "icon_url": "assets/catalog/radare2.png",
+    "icon_background": "#ffffff",
+    "icon_padding": 0,
+    "accent_color": "#3b3b3b"
+  },
+  {
+    "id": "malcat_lite",
+    "name": "Malcat Lite",
+    "description": "Desensamblador y editor hexadecimal para analizar malware y archivos binarios, con analizadores de decenas de formatos. Versión gratuita con funciones limitadas.",
+    "version": "latest",
+    "author": "Malcat",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "Malcat.MalcatLite",
+    "winget_source": "winget",
+    "launch_executable": "malcat.exe",
+    "detect_names": [
+      "Malcat Lite"
+    ],
+    "icon_url": "assets/catalog/malcat_lite.png",
+    "accent_color": "#d9534f"
+  },
+  {
+    "id": "x64dbg",
+    "name": "x64dbg",
+    "description": "Depurador de código abierto para programas de Windows de 32 y 64 bits, con interfaz gráfica, complementos y scripts.",
+    "version": "latest",
+    "author": "x64dbg",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "x64dbg.x64dbg",
+    "winget_source": "winget",
+    "launch_executable": "x96dbg.exe",
+    "detect_names": [
+      "x64dbg"
+    ],
+    "icon_url": "assets/catalog/x64dbg.png",
+    "accent_color": "#c62828"
+  },
+  {
+    "id": "windbg",
+    "name": "WinDbg",
+    "description": "El depurador oficial de Microsoft para programas, controladores y volcados de memoria de Windows, con depuración de viaje en el tiempo (TTD).",
+    "version": "latest",
+    "author": "Microsoft",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "Microsoft.WinDbg",
+    "winget_source": "winget",
+    "start_app_names": [
+      "WinDbg"
+    ],
+    "detect_names": [
+      "WinDbg"
+    ],
+    "icon_url": "assets/catalog/windbg.png",
+    "accent_color": "#2f6fb5"
+  },
+  {
+    "id": "dnspy",
+    "name": "dnSpy",
+    "description": "Depurador y editor de ensamblados .NET y Unity: descompila a C#, permite modificar el código y depurarlo sin tener el fuente. Es la versión mantenida dnSpyEx.",
+    "version": "latest",
+    "author": "dnSpyEx",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "dnSpyEx.dnSpy",
+    "winget_source": "winget",
+    "launch_executable": "dnSpy.exe",
+    "detect_names": [
+      "dnSpy"
+    ],
+    "icon_url": "assets/catalog/dnspy.png",
+    "accent_color": "#5c5c66"
+  },
+  {
+    "id": "ilspy",
+    "name": "ILSpy",
+    "description": "Descompilador .NET de código abierto: convierte ensamblados y paquetes NuGet en código C# legible y puede exportarlos como proyecto.",
+    "version": "latest",
+    "author": "ICSharpCode",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "icsharpcode.ILSpy",
+    "winget_source": "winget",
+    "launch_executable": "ILSpy.exe",
+    "detect_names": [
+      "ILSpy"
+    ],
+    "icon_url": "assets/catalog/ilspy.png",
+    "accent_color": "#2a7ab8"
+  },
+  {
+    "id": "dotpeek",
+    "name": "dotPeek",
+    "description": "Descompilador .NET gratuito de JetBrains: convierte ensamblados en C# o IL, genera símbolos PDB y permite navegar por el código como en un IDE.",
+    "version": "latest",
+    "author": "JetBrains",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "JetBrains.dotPeek",
+    "winget_source": "winget",
+    "launch_executable": "dotPeek64.exe",
+    "detect_names": [
+      "JetBrains dotPeek"
+    ],
+    "icon_url": "assets/catalog/dotpeek.svg",
+    "accent_color": "#6b57ff"
+  },
+  {
+    "id": "jadx",
+    "name": "JADX",
+    "description": "Descompilador de Android: convierte APK, DEX y JAR en código Java legible, con búsqueda y desofuscación. Incluye su propio Java.",
+    "version": "latest",
+    "author": "skylot",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "github_release",
+    "github_repo": "skylot/jadx",
+    "asset_pattern": "jadx-gui-*-with-jre-win.zip",
+    "launch_executable": "jadx-gui-*.exe",
+    "detect_names": [
+      "jadx"
+    ],
+    "icon_url": "assets/catalog/jadx.png",
+    "accent_color": "#461bbc"
+  },
+  {
+    "id": "imhex",
+    "name": "ImHex",
+    "description": "Editor hexadecimal para ingeniería inversa con un lenguaje de patrones para describir formatos, desensamblador, comparación de archivos y visualizadores de datos.",
+    "version": "latest",
+    "author": "WerWolv",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "WerWolv.ImHex",
+    "winget_source": "winget",
+    "launch_executable": "imhex-gui.exe",
+    "detect_names": [
+      "ImHex"
+    ],
+    "icon_url": "assets/catalog/imhex.png",
+    "accent_color": "#2b50a1"
+  },
+  {
+    "id": "hxd",
+    "name": "HxD",
+    "description": "Editor hexadecimal rápido y gratuito para archivos, discos y memoria RAM, con búsqueda, comparación de archivos y sumas de comprobación.",
+    "version": "latest",
+    "author": "Maël Hörz",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "MHNexus.HxD",
+    "winget_source": "winget",
+    "launch_executable": "HxD.exe",
+    "detect_names": [
+      "HxD Hex Editor",
+      "HxD"
+    ],
+    "icon_url": "assets/catalog/hxd.png",
+    "icon_background": "#0d0d0d",
+    "icon_padding": 0,
+    "accent_color": "#e07b2a"
+  },
+  {
+    "id": "editor_010",
+    "name": "010 Editor",
+    "description": "Editor hexadecimal profesional con plantillas binarias que interpretan cientos de formatos de archivo. Es de pago, con 30 días de prueba.",
+    "version": "latest",
+    "author": "SweetScape Software",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "SweetScape.010Editor",
+    "winget_source": "winget",
+    "launch_executable": "010Editor.exe",
+    "detect_names": [
+      "010 Editor"
+    ],
+    "icon_url": "assets/catalog/editor_010.png",
+    "accent_color": "#f29b1d"
+  },
+  {
+    "id": "detect_it_easy",
+    "name": "Detect It Easy",
+    "description": "Identifica el compilador, el empaquetador, el protector o el instalador de un ejecutable mediante firmas programables, y muestra su entropía y estructura.",
+    "version": "latest",
+    "author": "horsicq",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "horsicq.DIE-engine",
+    "winget_source": "winget",
+    "launch_executable": "die.exe",
+    "detect_names": [
+      "Detect It Easy"
+    ],
+    "icon_url": "assets/catalog/detect_it_easy.png",
+    "icon_padding": 0,
+    "accent_color": "#e8a317"
+  },
+  {
+    "id": "pe_bear",
+    "name": "PE-bear",
+    "description": "Visor y editor de ejecutables PE para el análisis de malware: cabeceras, secciones, importaciones y recursos, incluso en archivos dañados.",
+    "version": "latest",
+    "author": "hasherezade",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "hasherezade.PE-bear",
+    "winget_source": "winget",
+    "launch_executable": "PE-bear.exe",
+    "detect_names": [
+      "PE-bear"
+    ],
+    "icon_url": "assets/catalog/pe_bear.png",
+    "icon_padding": 0,
+    "accent_color": "#8b5a2b"
+  },
+  {
+    "id": "pestudio",
+    "name": "pestudio",
+    "description": "Analiza ejecutables de Windows sin ejecutarlos y señala los indicios sospechosos en sus importaciones, cadenas, recursos y firmas.",
+    "version": "latest",
+    "author": "Winitor",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "wget",
+    "download_url": "https://www.winitor.com/tools/pestudio/current/pestudio.zip",
+    "download_filename": "pestudio.zip",
+    "launch_executable": "pestudio.exe",
+    "detect_names": [
+      "pestudio"
+    ],
+    "icon_url": "assets/catalog/pestudio.svg",
+    "icon_padding": 0,
+    "accent_color": "#00a8eb"
+  },
+  {
+    "id": "cff_explorer",
+    "name": "CFF Explorer (Explorer Suite)",
+    "description": "La suite clásica de NTCore para inspeccionar y editar ejecutables PE y .NET: cabeceras, recursos, importaciones y dependencias.",
+    "version": "latest",
+    "author": "NTCore",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "wget",
+    "download_url": "https://ntcore.com/files/ExplorerSuite.exe",
+    "download_filename": "ExplorerSuite.exe",
+    "installer_args": [
+      "/VERYSILENT",
+      "/SUPPRESSMSGBOXES",
+      "/NORESTART",
+      "/SP-"
+    ],
+    "launch_executable": "CFF Explorer.exe",
+    "detect_names": [
+      "Explorer Suite"
+    ],
+    "icon_url": "assets/catalog/cff_explorer.png",
+    "icon_background": "#ffffff",
+    "accent_color": "#c0392b"
+  },
+  {
+    "id": "upx",
+    "name": "UPX (CLI)",
+    "description": "Empaquetador de ejecutables: comprime binarios y los descomprime con upx -d. Se usa desde la terminal con el comando upx.",
+    "version": "latest",
+    "author": "UPX Team",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "UPX.UPX",
+    "winget_source": "winget",
+    "launchable": false,
+    "detect_names": [
+      "UPX"
+    ],
+    "icon_url": "assets/catalog/upx.png",
+    "icon_background": "#1f2937",
+    "accent_color": "#1f2937"
+  },
+  {
+    "id": "process_monitor",
+    "name": "Process Monitor (Sysinternals)",
+    "description": "Herramienta de Sysinternals que registra en tiempo real la actividad de archivos, registro, procesos y red de cada programa.",
+    "version": "latest",
+    "author": "Microsoft Sysinternals",
+    "category": "Ingeniería inversa",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "Microsoft.Sysinternals.ProcessMonitor",
+    "winget_source": "winget",
+    "launch_executable": "Procmon64.exe",
+    "detect_names": [
+      "Process Monitor"
+    ],
+    "icon_url": "assets/catalog/process_monitor.png",
+    "accent_color": "#1e88e5"
   },
   {
     "id": "thorium",
@@ -2559,6 +2988,26 @@
       "Microsoft .NET SDK",
       ".NET SDK"
     ]
+  },
+  {
+    "id": "java_temurin",
+    "name": "Java (Eclipse Temurin JDK 25)",
+    "description": "Distribución libre de Java de Eclipse Adoptium, en su versión LTS 25: compila y ejecuta programas Java. Es la que usa Ghidra.",
+    "version": "latest",
+    "author": "Eclipse Adoptium",
+    "category": "Lenguajes y runtimes",
+    "section": "Desarrollo",
+    "featured": false,
+    "source_type": "winget",
+    "winget_id": "EclipseAdoptium.Temurin.25.JDK",
+    "winget_source": "winget",
+    "launchable": false,
+    "detect_names": [
+      "Eclipse Temurin JDK with Hotspot 25"
+    ],
+    "icon_url": "assets/catalog/java_temurin.png",
+    "icon_padding": 0,
+    "accent_color": "#e0115f"
   },
   {
     "id": "scala_cli",

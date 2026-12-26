@@ -446,6 +446,7 @@ mod tests {
                 | "Desarrollo Android"
                 | "Editores e IDE"
                 | "Herramientas de línea de comandos"
+                | "Ingeniería inversa"
                 | "Lenguajes y runtimes"
                 | "Motores de videojuegos"
                 | "Shells y terminal" => &["Desarrollo"],

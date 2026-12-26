@@ -2049,6 +2049,41 @@ impl<Progress, Cancelability> InstallCallbacks<Progress, Cancelability> {
     }
 }
 
+/// Installs through WinGet what the catalog lists in `winget_dependencies`,
+/// before the application itself and whatever its origin: Ghidra arrives as a
+/// GitHub archive and does not start without a JDK.
+async fn install_winget_dependencies(
+    app: &Value,
+    app_id: &str,
+    percent: u32,
+    flags: &Arc<DownloadFlags>,
+    on_progress: &mut impl FnMut(u32, String, bool),
+) -> Result<(), String> {
+    let Some(dependencies) = app.get("winget_dependencies").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for dependency in dependencies {
+        let dependency_name = dependency
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| dependency.get("winget_id").and_then(Value::as_str))
+            .unwrap_or("dependencia de Windows");
+        crate::logger::info(
+            "winget-dependency",
+            format!("Preparando dependencia de {app_id}: {dependency_name}"),
+        );
+        on_progress(
+            percent,
+            format!("Trabajando en segundo plano... ({dependency_name})"),
+            false,
+        );
+        // `install` is idempotent in WinGet and also repairs missing
+        // dependencies during an update of the parent application.
+        install_with_winget(dependency, false, flags, &mut *on_progress).await?;
+    }
+    Ok(())
+}
+
 pub async fn do_install<Progress, Cancelability>(
     app: &Value,
     flags: &Arc<DownloadFlags>,
@@ -2157,27 +2192,7 @@ where
     let mut winget_fallback_url = None;
     if source_type == "winget" {
         let _install_stage = acquire_install_stage(flags).await?;
-        if let Some(dependencies) = app.get("winget_dependencies").and_then(Value::as_array) {
-            for dependency in dependencies {
-                let dependency_name = dependency
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .or_else(|| dependency.get("winget_id").and_then(Value::as_str))
-                    .unwrap_or("dependencia de Windows");
-                crate::logger::info(
-                    "winget-dependency",
-                    format!("Preparando dependencia de {app_id}: {dependency_name}"),
-                );
-                on_progress(
-                    5,
-                    format!("Trabajando en segundo plano... ({dependency_name})"),
-                    false,
-                );
-                // `install` is idempotent in WinGet and also repairs missing
-                // dependencies during an update of the parent application.
-                install_with_winget(dependency, false, flags, &mut on_progress).await?;
-            }
-        }
+        install_winget_dependencies(app, app_id, 5, flags, &mut on_progress).await?;
         match install_with_winget(app, force_update, flags, &mut on_progress).await {
             Ok(installed) => {
                 if flags.cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2477,6 +2492,10 @@ where
     }
 
     let _install_stage = acquire_install_stage(flags).await?;
+    // A WinGet entry that fell back to cURL already installed them above.
+    if source_type != "winget" {
+        install_winget_dependencies(app, app_id, 80, flags, &mut on_progress).await?;
+    }
     on_progress(80, "Extrayendo / copiando archivos...".into(), false);
 
     let is_archive = dest_file
@@ -4858,6 +4877,10 @@ pub fn resolve_launchable_path(
             preferred_executable.is_some_and(|relative| is_named(install_path, relative));
         if named_by_catalog && !is_installer_artifact(install_path) {
             named_program(install_path)
+        } else if is_launcher_script(install_path) && !is_installer_artifact(install_path) {
+            // The launch path the store saved for an application it opens
+            // through its script: it was named by the catalog when chosen.
+            Some(install_path.to_path_buf())
         } else {
             (!is_installer_artifact(install_path)
                 && install_path
@@ -4944,11 +4967,23 @@ fn is_named(path: &Path, relative: &str) -> bool {
         .is_some_and(|name| pattern.matches(&name.to_ascii_lowercase()))
 }
 
+/// A batch file the catalog names as the way to open an application. Ghidra
+/// ships no program to start it: `ghidraRun.bat` finds a JDK and starts Java.
+/// Only ever taken when named, never found by searching a folder.
+pub fn is_launcher_script(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("bat") || value.eq_ignore_ascii_case("cmd"))
+}
+
 /// The very executable the catalog names, if it is a program this computer can
 /// run. Never traded for an x64 sibling as a registry hint is: Cheat Engine's
 /// `Cheat Engine.exe` is a 32-bit launcher that starts the build that suits the
 /// processor, and swapping it for `cheatengine-x86_64.exe` skipped that choice.
 fn named_program(path: &Path) -> Option<PathBuf> {
+    if is_launcher_script(path) {
+        return path.is_file().then(|| path.to_path_buf());
+    }
     let metadata = executable_metadata(path);
     (metadata.image != ExecutableImage::Foreign
         && executable_architecture_score_with(path, metadata.architecture) >= -1_000)
@@ -5036,6 +5071,20 @@ pub fn launch_path_with_preferred_and_args(
             executable_architecture_label(&executable)
         ),
     );
+    // A launcher script is handed to Explorer instead of spawned. The store's
+    // environment is the one it started with, so a JDK installed a moment ago
+    // as a dependency is not on its PATH yet, and `ghidraRun.bat` stops with
+    // "The 'java' command could not be found". Explorer has the current PATH
+    // and runs the script as the user rather than as administrator.
+    if is_launcher_script(&executable) {
+        let arguments = expanded_launch_args(&executable, arguments);
+        crate::process::launch_as_interactive_user(
+            &executable,
+            &quote_arguments(&arguments),
+            executable.parent(),
+        )?;
+        return Ok(format!("Lanzando {}", executable.display()));
+    }
     // Asked to run a file that is not a program, Windows raises a message box
     // from inside `CreateProcess` and does not return until it is dismissed —
     // and it opens behind the store, where nobody looks for it. The store hung
@@ -6385,6 +6434,33 @@ mod tests {
         assert_eq!(resolve_launchable_path(&test_dir, named), Some(launcher.clone()));
         // Without the catalog saying so, a registry hint still prefers x64.
         assert_eq!(resolve_launchable_path(&launcher, None), Some(x64));
+
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn a_launcher_script_opens_the_application_only_when_the_catalog_names_it() {
+        // Ghidra's shape: no program of its own at the top, `ghidraRun.bat`
+        // beside a tree of helpers that must never be opened in its place.
+        let test_dir = std::env::temp_dir().join(format!(
+            "winslimcenter-launcher-script-test-{}",
+            std::process::id()
+        ));
+        let helpers = test_dir.join(r"Ghidra\Features\Decompiler\os\win_x86_64");
+        fs::create_dir_all(&helpers).unwrap();
+        let script = test_dir.join("ghidraRun.bat");
+        fs::write(&script, "@echo off\r\n").unwrap();
+        let helper = helpers.join("decompile.exe");
+        write_program(&helper, 0x8664);
+
+        let named = Some("ghidraRun.bat");
+        assert_eq!(resolve_launchable_path(&test_dir, named), Some(script.clone()));
+        // The path saved in installed.json opens without the catalog's help.
+        assert_eq!(resolve_launchable_path(&script, None), Some(script.clone()));
+        // A search never settles on a script: unnamed, it is not a candidate.
+        assert_ne!(find_executable(&test_dir), Some(script));
+        assert!(is_launcher_script(Path::new(r"C:\app\Start.CMD")));
+        assert!(!is_launcher_script(Path::new(r"C:\app\start.exe")));
 
         fs::remove_dir_all(test_dir).unwrap();
     }

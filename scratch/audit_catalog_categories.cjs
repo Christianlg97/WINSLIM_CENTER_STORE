@@ -15,8 +15,8 @@ const visibleSections = [
 
 const sectionByCategory = new Map([
   [["API y redes", "Bases de datos", "Cálculo científico", "Contenedores", "Control de versiones",
-    "Desarrollo Android", "Editores e IDE", "Herramientas de línea de comandos", "Lenguajes y runtimes",
-    "Motores de videojuegos", "Shells y terminal"], ["Desarrollo"]],
+    "Desarrollo Android", "Editores e IDE", "Herramientas de línea de comandos", "Ingeniería inversa",
+    "Lenguajes y runtimes", "Motores de videojuegos", "Shells y terminal"], ["Desarrollo"]],
   [["Asistentes de IA", "Desarrollo con IA"], ["IA"]],
   [["Audio", "Imagen y diseño", "Streaming", "Vídeo"], ["Multimedia"]],
   [["Documentos", "E-learning", "Notas y organización", "Ofimática"], ["Productividad"]],
