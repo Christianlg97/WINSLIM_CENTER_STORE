@@ -1827,6 +1827,33 @@
     ]
   },
   {
+    "id": "atomic_chat",
+    "name": "Atomic Chat",
+    "description": "Chatea con modelos abiertos como Llama, Gemma o Qwen descargados de Hugging Face y ejecutados en tu equipo, sin conexión: asistentes, proyectos, servidores MCP, proveedores en la nube con tu propia clave y una API compatible con OpenAI en localhost para tus agentes.",
+    "version": "latest",
+    "author": "Atomic Mail Systems",
+    "category": "Asistentes de IA",
+    "section": "IA",
+    "featured": false,
+    "source_type": "github_release",
+    "github_repo": "AtomicBot-ai/Atomic-Chat",
+    "asset_pattern": "Atomic.Chat_*_x64-setup.exe",
+    "installer_args": [
+      "/S"
+    ],
+    "uninstall_args": [
+      "/S"
+    ],
+    "icon_url": "assets/catalog/atomic_chat.png",
+    "icon_background": "#fafafa",
+    "icon_padding": 0,
+    "accent_color": "#242424",
+    "launch_executable": "Atomic-Chat.exe",
+    "detect_names": [
+      "Atomic Chat"
+    ]
+  },
+  {
     "id": "resource_hacker",
     "name": "Resource Hacker",
     "description": "Compilador y descompilador de recursos para editar ejecutables de Windows 32/64 bits (.exe y .dll).",

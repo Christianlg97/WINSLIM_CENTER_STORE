@@ -834,6 +834,7 @@ export default {
   "Aplicación oficial de OpenAI para Windows: chat, búsqueda, análisis de archivos y modo de voz desde el escritorio.": "Windows용 공식 OpenAI 앱: 데스크톱의 채팅, 검색, 파일 분석 및 음성 모드.",
   "Asistente de DeepSeek en su propia ventana, con el navegador predeterminado. No hay aplicación de escritorio oficial.": "DeepSeek Assistant는 기본 브라우저를 사용하여 자체 창에 표시됩니다. 공식 데스크톱 응용 프로그램이 없습니다.",
   "Aplicación oficial de Qwen para Windows: pregunta sobre archivos, capturas y cualquier cosa que tengas en pantalla, sin pasar por el navegador.": "Windows용 공식 Qwen 앱: 브라우저를 통하지 않고도 파일, 스크린샷 및 화면에 있는 모든 것에 대해 질문할 수 있습니다.",
+  "Chatea con modelos abiertos como Llama, Gemma o Qwen descargados de Hugging Face y ejecutados en tu equipo, sin conexión: asistentes, proyectos, servidores MCP, proveedores en la nube con tu propia clave y una API compatible con OpenAI en localhost para tus agentes.": "Hugging Face에서 내려받은 Llama, Gemma, Qwen 같은 오픈 모델과 내 PC에서 오프라인으로 채팅하세요: 어시스턴트, 프로젝트, MCP 서버, 내 키로 쓰는 클라우드 제공업체, 에이전트를 위한 localhost의 OpenAI 호환 API를 제공합니다.",
   "Compilador y descompilador de recursos para editar ejecutables de Windows 32/64 bits (.exe y .dll).": "Windows 32/64비트 실행 파일(.exe 및 .dll)을 편집하기 위한 컴파일러 및 디컴파일러 리소스입니다.",
   "Navegador basado en Chromium recompilado con optimizaciones de CPU; notablemente más rápido que Chrome.": "CPU 최적화를 통해 다시 컴파일된 Chromium 기반 브라우저. Chrome보다 눈에 띄게 빠릅니다.",
   "Navegador web superrápido y seguro basado en Blink repleto de utilidades integradas y bloqueador de publicidad.": "유틸리티와 광고 차단 기능이 내장된 초고속 보안 Blink 기반 웹 브라우저입니다.",
